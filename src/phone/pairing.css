@@ -1,0 +1,12 @@
+.pairing svg {
+  display: block;
+  width: min(260px, 100%);
+  margin: 10px 0 6px;
+  border-radius: 6px;
+}
+
+.pairing figcaption {
+  max-width: 340px;
+  font-size: 13px;
+  color: var(--muted);
+}

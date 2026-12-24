@@ -1,0 +1,51 @@
+body {
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.welcome,
+.remote {
+  display: grid;
+  gap: 16px;
+  min-height: 100dvh;
+  padding: 24px 20px;
+}
+
+.welcome {
+  align-content: center;
+}
+
+.welcome .error {
+  margin: 0;
+}
+
+.welcome button,
+.remote button {
+  min-height: 64px;
+  font-size: 20px;
+}
+
+.remote {
+  grid-template-rows: auto auto auto 1fr;
+  touch-action: none;
+}
+
+.remote button {
+  touch-action: none;
+}
+
+.remote button:active {
+  background: var(--border);
+}
+
+.remote small {
+  display: block;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.status {
+  text-align: center;
+  color: var(--muted);
+}

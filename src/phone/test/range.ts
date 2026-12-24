@@ -1,0 +1,195 @@
+import { SCOPE_ZOOM, STEP } from '../../game/game.ts'
+import { WORLD, type Point } from '../../game/island.ts'
+import { listenToPhone } from '../link.ts'
+import type { PhoneMessage } from '../messages.ts'
+import { PhoneAim, SCREEN_WIDTH_CM, type PhoneAimSettings } from '../phoneAim.ts'
+import { PhoneStats, type Drift } from '../phoneStats.ts'
+import { loadSettings, saveSettings } from '../settingsStorage.ts'
+
+export interface RangeState {
+  settings: PhoneAimSettings
+  connected: boolean
+  rate: number | null
+  longestGap: number | null
+  jitter: number | null
+  drifts: readonly Drift[]
+}
+
+/** Die Oberfläche zeigt Messwerte nur viermal pro Sekunde, sonst wären sie unlesbar. */
+const STATS_INTERVAL = 250
+const MAX_CATCH_UP = 0.1
+const SCOPE_SECONDS = 0.28
+
+/** Köpfe im Spiel haben einen Radius von etwa 2 bis 3.5. */
+const TARGETS = [40, 20, 10, 3.5, 2].flatMap((radius, i) => [
+  { x: 240 + i * 280, y: 220, radius },
+  { x: 1360 - i * 280, y: 680, radius },
+])
+const CENTER: Point = { x: WORLD.width / 2, y: WORLD.height / 2 }
+const MAX_SHOTS = 30
+
+/** Schiessstand zum Ausprobieren und Messen, unabhängig vom Spiel. */
+export class Range {
+  private readonly aim = new PhoneAim(loadSettings())
+  private readonly stats = new PhoneStats()
+  private readonly shots: Point[] = []
+  private readonly listeners = new Set<() => void>()
+  private point: Point = CENTER
+  private scoped = false
+  private scope = 0
+  private lastStats = 0
+  private state: RangeState = {
+    settings: this.aim.settings,
+    connected: false,
+    rate: null,
+    longestGap: null,
+    jitter: null,
+    drifts: [],
+  }
+
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => void this.listeners.delete(listener)
+  }
+
+  readonly getState = () => this.state
+
+  configure(change: Partial<PhoneAimSettings>): void {
+    this.aim.settings = { ...this.aim.settings, ...change }
+    saveSettings(this.aim.settings)
+    this.update({ settings: this.aim.settings })
+  }
+
+  /** Als `ref` für das Canvas gedacht. */
+  readonly attachCanvas = (canvas: HTMLCanvasElement | null) => {
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')!
+    const stopListening = listenToPhone((message) => this.receive(message))
+    const listeners = new AbortController()
+    const { signal } = listeners
+    canvas.addEventListener(
+      'mousedown',
+      ({ button, ctrlKey }) => {
+        // Auf dem Mac ist Ctrl+Klick ein Rechtsklick
+        if (button === 2 || (button === 0 && ctrlKey)) this.aim.pressScope()
+        else if (button === 0) this.aim.pressTrigger()
+      },
+      { signal },
+    )
+    canvas.addEventListener('contextmenu', (event) => event.preventDefault(), { signal })
+
+    let previous = performance.now()
+    let pending = 0
+    const frame = (now: number) => {
+      pending = Math.min(MAX_CATCH_UP, pending + (now - previous) / 1000)
+      previous = now
+      this.aim.sceneWidthCm = (canvas.clientWidth / screen.width) * SCREEN_WIDTH_CM
+      for (; pending >= STEP; pending -= STEP) this.step()
+      const width = Math.round(canvas.clientWidth * devicePixelRatio)
+      if (canvas.width !== width) {
+        canvas.width = width
+        canvas.height = Math.round((width * WORLD.height) / WORLD.width)
+      }
+      this.draw(ctx)
+      if (now - this.lastStats > STATS_INTERVAL) this.publishStats(now)
+      request = requestAnimationFrame(frame)
+    }
+    let request = requestAnimationFrame(frame)
+
+    return () => {
+      cancelAnimationFrame(request)
+      stopListening()
+      listeners.abort()
+    }
+  }
+
+  private receive(message: PhoneMessage): void {
+    this.stats.add(message, performance.now())
+    this.aim.receive(message)
+  }
+
+  private zoom(): number {
+    return SCOPE_ZOOM ** (this.scope * this.scope * (3 - 2 * this.scope))
+  }
+
+  private step(): void {
+    const input = this.aim.read(0, this.zoom())
+    this.point = input.aim
+    if (input.toggleScope) this.scoped = !this.scoped
+    const change = STEP / SCOPE_SECONDS
+    this.scope = Math.min(1, Math.max(0, this.scope + (this.scoped ? change : -change)))
+    if (input.fire) {
+      this.shots.push(input.aim)
+      if (this.shots.length > MAX_SHOTS) this.shots.shift()
+    }
+  }
+
+  private draw(ctx: CanvasRenderingContext2D): void {
+    const scale = ctx.canvas.width / WORLD.width
+    const zoom = this.zoom()
+    const { x, y } = this.point
+    ctx.setTransform(scale, 0, 0, scale, 0, 0)
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, WORLD.width, WORLD.height)
+
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(zoom, zoom)
+    ctx.translate(-x, -y)
+    for (const target of TARGETS) {
+      const hit = this.shots.some((shot) => distance(shot, target) <= target.radius)
+      disc(ctx, target, target.radius, hit ? '#7ed491' : '#f0f0f0')
+    }
+    cross(ctx, CENTER, 14, 1.5 / zoom, '#b4b4b4')
+    for (const shot of this.shots) disc(ctx, shot, 3 / zoom, '#ff9c8f')
+    ctx.restore()
+
+    cross(ctx, this.point, 26, 2, '#ffd166')
+  }
+
+  private publishStats(now: number): void {
+    this.lastStats = now
+    const { stats } = this
+    const connected = stats.isConnected(now)
+    this.update({
+      connected,
+      rate: connected ? stats.rate() : null,
+      longestGap: connected ? stats.longestGap() : null,
+      jitter: connected ? stats.jitter() : null,
+      drifts: [...stats.drifts],
+    })
+  }
+
+  private update(change: Partial<RangeState>): void {
+    this.state = { ...this.state, ...change }
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
+
+function disc(ctx: CanvasRenderingContext2D, { x, y }: Point, radius: number, color: string) {
+  ctx.fillStyle = color
+  ctx.beginPath()
+  ctx.arc(x, y, radius, 0, 2 * Math.PI)
+  ctx.fill()
+}
+
+function cross(
+  ctx: CanvasRenderingContext2D,
+  { x, y }: Point,
+  size: number,
+  width: number,
+  color: string,
+) {
+  ctx.strokeStyle = color
+  ctx.lineWidth = width
+  ctx.beginPath()
+  ctx.moveTo(x - size, y)
+  ctx.lineTo(x + size, y)
+  ctx.moveTo(x, y - size)
+  ctx.lineTo(x, y + size)
+  ctx.stroke()
+}
+
+export const range = new Range()
