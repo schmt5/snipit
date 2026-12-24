@@ -1,0 +1,41 @@
+body {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #000;
+  overflow: hidden;
+}
+
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+
+.stage canvas {
+  display: block;
+  width: min(100vw, 100vh * 16 / 9);
+  aspect-ratio: 16 / 9;
+}
+
+.stage canvas.aiming {
+  cursor: none;
+}
+
+.start {
+  position: absolute;
+  bottom: 8%;
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 18px 22px;
+  border-radius: 10px;
+  background: rgb(14 20 28 / 0.85);
+}
+
+.start dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 20px;
+}

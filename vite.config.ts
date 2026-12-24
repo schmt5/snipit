@@ -10,7 +10,7 @@ export default defineConfig({
   },
   build: {
     rolldownOptions: {
-      input: ['index.html', 'anleitung/index.html'],
+      input: ['index.html', 'anleitung/index.html', 'spiel/index.html'],
     },
   },
   plugins: [

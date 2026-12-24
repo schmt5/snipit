@@ -1,0 +1,336 @@
+import {
+  mixAngles,
+  reactionAngles,
+  reactionTime,
+  smooth,
+  STANDING,
+  swapAngles,
+  type Angles,
+  type Reaction,
+  type Swap,
+  type Zone,
+} from './falls.ts'
+import { GAIT_CYCLE, GAIT_SPEED, gaitAngles, type Gait } from './gait.ts'
+import { groundAt, type Point, type Spot } from './island.ts'
+
+/** Einschuss am Körper. Wandert bei jeder Bewegung mit. */
+export interface Wound {
+  part: 'head' | 'torso' | 'arms' | 'legs'
+  /** Hinten (0) oder vorne (1) bei Armen und Beinen. */
+  side: number
+  segment: number
+  /** Lage auf dem Abschnitt von 0 bis 1. */
+  along: number
+  /** Zeitpunkt des Treffers im Spiel. */
+  at: number
+}
+
+/** Laufende Reaktion auf einen Treffer. */
+export interface Hit {
+  zone: Zone
+  reaction: Reaction
+  lethal: boolean
+  wound: Wound
+  point: Point
+  /** Haltung im Moment des Treffers. */
+  start: Angles
+  swap: Swap
+  /** Sekunden seit dem Treffer. */
+  age: number
+}
+
+/** Flucht ins nächste Gebüsch nach einer Verletzung. */
+export interface Flight {
+  gait: Gait
+  swap: Swap
+  /** Haltung, aus der die Person losläuft. */
+  from: Angles
+  /** Sekunden seit dem Aufbruch. Negativ, solange sie noch zögert. */
+  age: number
+  phase: number
+}
+
+export interface Person {
+  /** Platz, an dem sie erschienen ist. */
+  spot: Spot
+  x: number
+  direction: 1 | -1
+  /** Haltung zwischen zwei Treffern: stehend, oder verletzt gekrümmt oder kniend. */
+  rest: Angles
+  restSince: number
+  /** Bein, auf dem die verletzte Person kniet, `null` solange sie steht. */
+  kneeling: number | null
+  wounds: Wound[]
+  hit: Hit | null
+  flight: Flight | null
+}
+
+export const createPerson = (spot: Spot, direction: 1 | -1): Person => ({
+  spot,
+  x: spot.x,
+  direction,
+  rest: STANDING,
+  restSince: -Infinity,
+  kneeling: null,
+  wounds: [],
+  hit: null,
+  flight: null,
+})
+
+export interface Pose {
+  /** Blickrichtung, bei einer Drehung zwischen 1 und -1. */
+  facing: number
+  /** Neigung des Kopfs in Grad, positiv in Blickrichtung. */
+  headAngle: number
+  head: Point
+  /** Ansatz des Kopfs. */
+  throat: Point
+  /** Oberes und unteres Ende des Rumpfs. */
+  neck: Point
+  hip: Point
+  /** Arme und Beine als Linienzüge, zuerst hinten, dann vorne. */
+  arms: Point[][]
+  legs: Point[][]
+}
+
+/** Masse als Anteil der Körpergrösse. */
+export const HEAD_RADIUS = 0.08
+export const TORSO_RADIUS = 0.1
+export const ARM_RADIUS = 0.04
+export const LEG_RADIUS = 0.05
+const TORSO = 0.245
+const SHOULDER = 0.25
+const THROAT = 0.32
+const HEAD_OFFSET = 0.115
+const UPPER_ARM = 0.17
+const FOREARM = 0.15
+const THIGH = 0.24
+const SHIN = 0.245
+
+/** Punkt in dieser Richtung: 0 Grad zeigt nach unten, positiv in Blickrichtung. */
+const from = (start: Point, degrees: number, length: number): Point => {
+  const angle = (degrees * Math.PI) / 180
+  return { x: start.x + Math.sin(angle) * length, y: start.y + Math.cos(angle) * length }
+}
+
+/** Haltung ohne laufende Reaktion: Atmen und leichtes Verlagern, verletzt schneller und stärker. */
+function restingAngles({ rest, restSince, wounds }: Person, time: number): Angles {
+  const hurt = wounds.length > 0
+  const strength = Math.min(1, (time - restSince) / 0.8) * (hurt ? 2.2 : 1)
+  const breath = Math.sin(time * (hurt ? 4.2 : 1.7)) * strength
+  const lean = Math.sin(time * (hurt ? 1.1 : 0.6)) * strength
+  return {
+    ...rest,
+    torso: rest.torso + lean * 1.2,
+    armB1: rest.armB1 - breath,
+    armF1: rest.armF1 + breath,
+  }
+}
+
+const anglesOf = (person: Person, time: number): Angles => {
+  const { hit, flight } = person
+  if (hit) return reactionAngles(hit.reaction, hit.swap, hit.start, hit.age)
+  if (flight && flight.age >= 0) {
+    const gait = swapAngles(gaitAngles(flight.gait, flight.phase), flight.swap)
+    return mixAngles(flight.from, gait, smooth(Math.min(1, flight.age / RISE_SECONDS[flight.gait])))
+  }
+  return restingAngles(person, time)
+}
+
+/** Haltung der Person. Zeichnung und Trefferprüfung verwenden dieselbe. */
+export function poseOf(person: Person, time: number): Pose {
+  const { spot, direction } = person
+  const angles = anglesOf(person, time)
+
+  // Zuerst um die Hüfte herum aufbauen, in Anteilen der Körpergrösse
+  const hip = { x: angles.x, y: 0 }
+  const along = (length: number) => from(hip, 180 - angles.torso, length)
+  const neck = along(TORSO)
+  const shoulder = along(SHOULDER)
+  const headAngle = angles.torso + angles.head
+  const throat = along(THROAT)
+  const head = from(throat, 180 - headAngle, HEAD_OFFSET)
+  const limb = (start: Point, a: number, b: number, upper: number, lower: number) => {
+    const joint = from(start, a, upper)
+    return [start, joint, from(joint, b, lower)]
+  }
+  const arms = [
+    limb(shoulder, angles.armB1, angles.armB2, UPPER_ARM, FOREARM),
+    limb(shoulder, angles.armF1, angles.armF2, UPPER_ARM, FOREARM),
+  ]
+  const legs = [
+    limb(hip, angles.legB1, angles.legB2, THIGH, SHIN),
+    limb(hip, angles.legF1, angles.legF2, THIGH, SHIN),
+  ]
+
+  // Der tiefste Punkt des Körpers liegt auf dem Boden
+  const lowest = (points: Point[], radius: number) =>
+    Math.max(...points.map((p) => p.y)) + radius - LEG_RADIUS
+  const ground = Math.max(
+    lowest([hip, neck], TORSO_RADIUS),
+    lowest([head], HEAD_RADIUS),
+    lowest(arms.flat(), ARM_RADIUS),
+    lowest(legs.flat(), LEG_RADIUS),
+  )
+  const place = ({ x, y }: Point): Point => {
+    const worldX = person.x + x * angles.turn * direction * spot.height
+    return { x: worldX, y: groundAt(spot, worldX) + (y - ground) * spot.height }
+  }
+  return {
+    facing: angles.turn * direction,
+    headAngle,
+    head: place(head),
+    throat: place(throat),
+    neck: place(neck),
+    hip: place(hip),
+    arms: arms.map((points) => points.map(place)),
+    legs: legs.map((points) => points.map(place)),
+  }
+}
+
+const between = (a: Point, b: Point, t: number): Point => ({
+  x: a.x + (b.x - a.x) * t,
+  y: a.y + (b.y - a.y) * t,
+})
+
+export function woundPoint(pose: Pose, { part, side, segment, along }: Wound): Point {
+  if (part === 'head') return pose.head
+  if (part === 'torso') return between(pose.neck, pose.hip, along)
+  const points = pose[part][side]
+  return between(points[segment], points[segment + 1], along)
+}
+
+/** Lage des nächsten Punkts auf der Strecke von 0 bis 1 und Abstand dazu. */
+function nearest(p: Point, a: Point, b: Point): { along: number; distance: number } {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const length = dx * dx + dy * dy
+  const along = Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length))
+  const q = between(a, b, along)
+  return { along, distance: Math.hypot(p.x - q.x, p.y - q.y) }
+}
+
+/** So weit reicht die Brust vom Hals zur Hüfte, darunter ist der Bauch. */
+const CHEST = 0.55
+
+type Place = Omit<Wound, 'at'> & { zone: Zone }
+
+/** Trefferstelle, oder `null` wenn der Schuss vorbeigeht. */
+function placeOf(pose: Pose, height: number, point: Point): Place | null {
+  if (Math.hypot(point.x - pose.head.x, point.y - pose.head.y) <= HEAD_RADIUS * height) {
+    return { zone: 'head', part: 'head', side: 0, segment: 0, along: 0 }
+  }
+  const torso = nearest(point, pose.neck, pose.hip)
+  if (torso.distance <= TORSO_RADIUS * height) {
+    const zone = torso.along < CHEST ? 'chest' : 'belly'
+    return { zone, part: 'torso', side: 0, segment: 0, along: torso.along }
+  }
+  for (const [part, zone, radius] of [
+    ['arms', 'arm', ARM_RADIUS],
+    ['legs', 'leg', LEG_RADIUS],
+  ] as const) {
+    // Vorne liegt über hinten
+    for (const side of [1, 0]) {
+      for (const segment of [0, 1]) {
+        const points = pose[part][side]
+        const { along, distance } = nearest(point, points[segment], points[segment + 1])
+        if (distance <= radius * height) return { zone, part, side, segment, along }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Kopf, Brust und Bauch sind tödlich. Arm und Bein verletzen nur, erst ein zweiter Treffer dort ist
+ * ebenfalls tödlich.
+ */
+const isLethal = (zone: Zone, wounds: Wound[]) =>
+  (zone !== 'arm' && zone !== 'leg') || wounds.length > 0
+
+function reactionTo(zone: Zone, lethal: boolean, low: boolean): Reaction {
+  if (zone === 'arm' || zone === 'leg') {
+    if (!lethal) return `${zone}Wound`
+    return low ? 'limbLow' : zone
+  }
+  return low ? `${zone}Low` : zone
+}
+
+/** Trifft der Schuss, beginnt die Reaktion darauf. */
+export function shootPerson(person: Person, time: number, point: Point): Hit | null {
+  if (person.hit?.lethal) return null
+  const place = placeOf(poseOf(person, time), person.spot.height, point)
+  if (!place) return null
+  const { zone, ...where } = place
+  const { kneeling } = person
+  const lethal = isLethal(zone, person.wounds)
+  const wound = { ...where, at: time }
+  const hit: Hit = {
+    zone,
+    lethal,
+    wound,
+    point,
+    reaction: reactionTo(zone, lethal, kneeling !== null),
+    start: anglesOf(person, time),
+    swap: {
+      arms: zone === 'arm' && place.side === 0,
+      legs: kneeling === null ? zone === 'leg' && place.side === 0 : kneeling === 0,
+    },
+    age: 0,
+  }
+  if (hit.reaction === 'legWound') person.kneeling = place.side
+  person.wounds.push(wound)
+  person.hit = hit
+  return hit
+}
+
+/** So lange zögert die Person, bevor sie flieht. */
+const HESITATE_SECONDS: Record<Gait, number> = { run: 0.15, limp: 0.9 }
+/** So lange dauert der Übergang von der Verletzung in den Gang. */
+const RISE_SECONDS: Record<Gait, number> = { run: 0.5, limp: 0.9 }
+
+/** Nach einer Verletzung bleibt die Person kurz in der letzten Haltung und flieht dann. */
+export function settle(person: Person, time: number): void {
+  if (!person.hit) return
+  const { reaction, swap, start } = person.hit
+  const gait = reaction === 'legWound' ? 'limp' : 'run'
+  person.rest = reactionAngles(reaction, swap, start, reactionTime(reaction))
+  person.restSince = time
+  person.hit = null
+  person.flight = { gait, swap, from: person.rest, age: -HESITATE_SECONDS[gait], phase: 0 }
+}
+
+/** Lässt die Person fliehen und meldet, ob sie das Gebüsch erreicht hat. */
+export function flee(person: Person, time: number, seconds: number): boolean {
+  const { flight, spot } = person
+  if (!flight || person.hit) return false
+  const before = flight.age
+  if (before < 0 && before + seconds >= 0) {
+    flight.from = restingAngles(person, time)
+    const direction = spot.coverX > person.x ? 1 : -1
+    // Umgedreht und gespiegelt sieht gleich aus, von dort aus dreht sie sich um
+    if (direction !== person.direction) flight.from = { ...flight.from, turn: -flight.from.turn }
+    person.direction = direction
+    person.kneeling = null
+  }
+  flight.age += seconds
+  if (flight.age < 0) return false
+
+  const moved = fleeSpeed(person) * seconds
+  person.x += moved * person.direction
+  flight.phase += (moved / spot.height / GAIT_CYCLE[flight.gait]) * 2 * Math.PI
+  return (spot.coverX - person.x) * person.direction <= 0
+}
+
+/** Aktuelles Tempo in Einheiten der Szene pro Sekunde. Beim Aufstehen kommt sie erst in Fahrt. */
+export function fleeSpeed({ flight, spot }: Person): number {
+  if (!flight || flight.age < 0) return 0
+  const rise = Math.min(1, flight.age / RISE_SECONDS[flight.gait])
+  return GAIT_SPEED[flight.gait] * spot.height * rise * rise
+}
+
+/** Trifft es sie im Laufen, stolpert sie noch ein Stück weiter. */
+export function stumble(person: Person, seconds: number): void {
+  if (!person.hit) return
+  person.x += fleeSpeed(person) * person.direction * Math.exp(-person.hit.age / 0.16) * seconds
+}

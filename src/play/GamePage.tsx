@@ -1,0 +1,57 @@
+import { Suspense, useRef, useSyncExternalStore } from 'react'
+import { runner } from '../game/runner.ts'
+import { PairingCode } from '../phone/PairingCode.tsx'
+
+export function GamePage() {
+  const playing = useSyncExternalStore(runner.subscribe, runner.isPlaying)
+  const phoneConnected = useSyncExternalStore(runner.subscribe, runner.isPhoneConnected)
+  const stage = useRef<HTMLDivElement>(null)
+
+  const startFullscreen = async () => {
+    // Zuerst das Vollbild, weil Chrome den Mauszeiger beim Wechsel wieder freigibt
+    await stage.current?.requestFullscreen().catch(() => {})
+    runner.start()
+  }
+
+  return (
+    <div className="stage" ref={stage}>
+      <canvas ref={runner.attachCanvas} className={playing ? 'aiming' : undefined} />
+      {!playing && (
+        <section className="start">
+          <div className="actions">
+            <button type="button" className="primary" onClick={startFullscreen}>
+              Im Vollbild spielen
+            </button>
+            <button type="button" onClick={() => runner.start()}>
+              Im Fenster spielen
+            </button>
+          </div>
+          <dl>
+            <dt>Zielfernrohr</dt>
+            <dd>rechte Maustaste</dd>
+            <dt>Schuss</dt>
+            <dd>linke Maustaste</dd>
+            <dt>Atem anhalten</dt>
+            <dd>Leertaste halten</dd>
+            <dt>Pause</dt>
+            <dd>Esc</dd>
+          </dl>
+          {phoneConnected && (
+            <p role="status">
+              Handy verbunden. Auf die Mitte des Bildschirms zeigen und «Zentrieren» drücken.
+            </p>
+          )}
+          {/* Die Verbindung zum Handy gibt es bisher nur im Entwicklungsserver */}
+          {import.meta.env.DEV && !phoneConnected && (
+            <details>
+              <summary>Mit dem Handy zielen</summary>
+              <Suspense>
+                <PairingCode />
+              </Suspense>
+            </details>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}

@@ -40,6 +40,7 @@ export function DetectionView() {
       <header>
         <h1>Vierpunkt: Erkennung</h1>
         <div className="actions">
+          <a href="/spiel/">Spiel</a>
           <a href="/anleitung/">Anleitung</a>
           {state.status === 'idle' ? (
             <>
