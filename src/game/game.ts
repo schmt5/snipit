@@ -1,12 +1,16 @@
 import { createRandom } from '../random.ts'
-import { groundAt, isCovered, SPOTS, surfaceAt, WORLD, type Point, type Surface } from './island.ts'
+import { bulletAt, distanceOf, flightSeconds, landingDistance } from './ballistics.ts'
+import { surfaceAt } from './scenery.ts'
+import { groundAt, isCovered, SPOTS, WORLD, type Point, type Surface } from './terrain.ts'
 import { createDrops, drip, type Drop } from './blood.ts'
 import { createBreath, updateBreath, type Breath, type BreathEvent } from './breath.ts'
 import { reactionTime, thudTime } from './falls.ts'
 import {
   createPerson,
   flee,
+  isAlarmed,
   poseOf,
+  scare,
   settle,
   shootPerson,
   stumble,
@@ -17,11 +21,11 @@ import {
 /** Fester Zeittakt der Simulation in Sekunden. */
 export const STEP = 1 / 120
 
-export const SCOPE_ZOOM = 9
+/** Ohne Zielfernrohr schaut man durch den Feldstecher und muss das Gelände absuchen. */
+export const BINOCULAR_ZOOM = 2
+export const SCOPE_ZOOM = 6
 const SCOPE_SECONDS = 0.28
 
-/** Vom Schuss bis zum Einschlag. */
-export const FLIGHT_SECONDS = 0.35
 /** Repetieren nach dem Schuss. */
 export const RELOAD_SECONDS = 1.4
 /** So lange bleibt die Nahaufnahme nach dem Sturz, danach geht es zurück ans Zielfernrohr. */
@@ -33,15 +37,33 @@ const DRIP_SECONDS = 0.9
 const MAX_DROPS = 160
 /** Etwas später steht die nächste Person an einem anderen Platz. */
 const NEXT_PERSON_REST = 1.5
-/** So lange raschelt das Gebüsch, wenn die Person entkommen ist. */
+/** So lange steht «Entkommen» im Bild. */
 export const ESCAPE_SECONDS = 2.2
 /** Kamerafahrt zur Nahaufnahme und zurück, in echten Sekunden. */
 const CLOSEUP_SECONDS = 0.4
 const IMPACT_SECONDS = 1.1
 
+/** So stark steigt die Aufmerksamkeit pro Sekunde, solange eine alarmierte Person lebt. */
+export const ATTENTION_PER_SECOND = 0.03
+/** Wer das Gebüsch erreicht, holt Hilfe: In dieser Zeit füllt sich der ganze Balken. */
+export const ALARM_SECONDS = 0.8
+/** So lange nach der Entdeckung startet der Abzug noch keine neue Runde. */
+export const RESTART_SECONDS = 1
+
 export interface Impact extends Point {
   surface: Surface
   age: number
+}
+
+/** Kugel im Flug. */
+export interface Bullet {
+  /** Punkt unter dem Fadenkreuz beim Abdrücken. */
+  aim: Point
+  /** Distanz bis zur Landschaft dahinter. */
+  ground: number
+  age: number
+  /** Ist sie schon an der Person vorbei? */
+  passed: boolean
 }
 
 export interface Game {
@@ -50,10 +72,16 @@ export interface Game {
   person: Person
   /** Sekunden, seit die Person im Gebüsch verschwunden ist, sonst `null`. */
   escapedFor: number | null
+  /** Von 0 (unbemerkt) bis 1 (entdeckt, die Runde ist vorbei). */
+  attention: number
+  /** Tödlich getroffene Personen in dieser Runde. */
+  kills: number
+  /** Sekunden seit der Entdeckung, sonst `null`. */
+  discoveredFor: number | null
   /** Punkt in der Szene, auf den der Lauf zeigt. */
   aim: Point
   scoped: boolean
-  /** Fortschritt des Zielfernrohrs von 0 (aus) bis 1 (ganz am Auge). */
+  /** Wechsel vom Feldstecher (0) zum Zielfernrohr (1). */
   scope: number
   breath: Breath
   /** Schatten im Zielfernrohr hinkt der Bewegung nach, in Einheiten der Szene pro Sekunde. */
@@ -61,7 +89,7 @@ export interface Game {
   sinceShot: number
   /** Seitlicher Anteil des letzten Rückstosses. */
   kickSide: number
-  bullet: { point: Point; timeLeft: number } | null
+  bullet: Bullet | null
   impacts: Impact[]
   drops: Drop[]
   /** Fortschritt der Nahaufnahme nach einem Treffer von 0 bis 1. */
@@ -86,6 +114,9 @@ export function createGame(seed: number): Game {
     time: 0,
     person: createPerson(SPOTS[1], 1),
     escapedFor: null,
+    attention: 0,
+    kills: 0,
+    discoveredFor: null,
     aim: { x: WORLD.width / 2, y: WORLD.height / 2 },
     scoped: false,
     scope: 0,
@@ -101,8 +132,13 @@ export function createGame(seed: number): Game {
   }
 }
 
-/** Vergrösserung beim aktuellen Fortschritt des Zielfernrohrs. */
-export const zoomOf = (game: Game) => SCOPE_ZOOM ** easeScope(game.scope)
+/** Vergrösserung beim aktuellen Wechsel zwischen Feldstecher und Zielfernrohr. */
+export const zoomOf = (game: Game) =>
+  BINOCULAR_ZOOM * (SCOPE_ZOOM / BINOCULAR_ZOOM) ** easeScope(game.scope)
+
+/** Wie weit man bei dieser Vergrösserung am Zielfernrohr ist: 0 beim Feldstecher, 1 ganz am Auge. */
+export const scopeAmount = (zoom: number) =>
+  Math.min(1, Math.max(0, Math.log(zoom / BINOCULAR_ZOOM) / Math.log(SCOPE_ZOOM / BINOCULAR_ZOOM)))
 
 export const easeScope = (t: number) => t * t * (3 - 2 * t)
 
@@ -151,42 +187,80 @@ export function step(game: Game, input: Input): GameEvent[] {
     ? Math.min(1, game.closeup + glide)
     : Math.max(0, game.closeup - glide)
 
-  const ready = game.sinceShot >= RELOAD_SECONDS && game.closeup === 0 && !game.person.hit?.lethal
-  if (input.fire && ready) {
+  // Mit dem Feldstecher vor den Augen kann man nicht schiessen
+  const ready = game.scoped && game.sinceShot >= RELOAD_SECONDS && game.closeup === 0 && !game.person.hit?.lethal
+  if (game.discoveredFor !== null) {
+    game.discoveredFor += STEP
+    if (input.fire && game.closeup === 0 && game.discoveredFor >= RESTART_SECONDS) startRound(game)
+  } else if (input.fire && ready) {
     game.sinceShot = 0
     game.kickSide = (game.random() - 0.5) * 0.6
-    game.bullet = { point: game.aim, timeLeft: FLIGHT_SECONDS }
+    game.bullet = { aim: game.aim, ground: landingDistance(game.aim), age: 0, passed: false }
     events.push('shot')
   }
 
   events.push(...updatePerson(game))
-  if (game.bullet) {
-    game.bullet.timeLeft -= STEP
-    if (game.bullet.timeLeft <= 0) {
-      events.push(land(game, game.bullet.point))
-      game.bullet = null
-    }
-  }
+  if (game.bullet) events.push(...fly(game, game.bullet))
+  updateAttention(game)
   for (const impact of game.impacts) impact.age += STEP / IMPACT_SECONDS
   game.impacts = game.impacts.filter((impact) => impact.age < 1)
   return events
 }
 
-function land(game: Game, point: Point): GameEvent {
-  const { person } = game
-  const hit =
-    isCovered(point) || game.escapedFor !== null ? null : shootPerson(person, game.time, point)
-  if (hit) {
-    const { height } = person.spot
-    const y = groundAt(person.spot, person.x)
-    const { direction } = person
-    game.drops.push(...createDrops(hit.zone, point, y, height, direction, game.time, game.random))
-    game.closeupSkipped = false
-    return 'hit'
+/** Die Kugel kommt zuerst an der Person vorbei und trifft sonst dahinter auf die Landschaft. */
+function fly(game: Game, bullet: Bullet): GameEvent[] {
+  bullet.age += STEP
+  const { ground } = bullet
+  const person = distanceOf(game.person.spot.height)
+  if (!bullet.passed && bullet.age >= flightSeconds(Math.min(person, ground))) {
+    bullet.passed = true
+    if (hitPerson(game, bulletAt(bullet.aim, person))) {
+      game.bullet = null
+      return ['hit']
+    }
   }
+  if (bullet.age < flightSeconds(ground)) return []
+  game.bullet = null
+  return [land(game, bulletAt(bullet.aim, ground))]
+}
+
+function hitPerson(game: Game, point: Point): boolean {
+  const { person } = game
+  if (isCovered(point) || game.escapedFor !== null) return false
+  const hit = shootPerson(person, game.time, point)
+  if (!hit) return false
+  const { height } = person.spot
+  const y = groundAt(person.spot, person.x)
+  const { direction } = person
+  game.drops.push(...createDrops(hit.zone, point, y, height, direction, game.time, game.random))
+  game.closeupSkipped = false
+  if (hit.lethal && game.discoveredFor === null) game.kills++
+  return true
+}
+
+function land(game: Game, point: Point): Surface {
+  if (game.escapedFor === null) scare(game.person, game.time, point)
   const surface = isCovered(point) ? 'grass' : surfaceAt(point)
   if (surface !== 'sky') game.impacts.push({ ...point, surface, age: 0 })
   return surface
+}
+
+/** Je länger eine alarmierte Person lebt, desto mehr Aufmerksamkeit erregt sie. Entkommt sie, ist die Runde verloren. */
+function updateAttention(game: Game): void {
+  if (game.discoveredFor !== null) return
+  if (game.escapedFor !== null) game.attention += STEP / ALARM_SECONDS
+  else if (isAlarmed(game.person)) game.attention += ATTENTION_PER_SECOND * STEP
+  if (game.attention < 1) return
+  game.attention = 1
+  game.discoveredFor = 0
+}
+
+function startRound(game: Game): void {
+  game.attention = 0
+  game.kills = 0
+  game.discoveredFor = null
+  game.bullet = null
+  nextPerson(game)
 }
 
 /** Lässt Reaktion, Flucht und Wechsel der Person ablaufen. */
@@ -196,7 +270,6 @@ function updatePerson(game: Game): GameEvent[] {
 
   if (game.escapedFor !== null) {
     game.escapedFor += STEP
-    if (game.escapedFor >= ESCAPE_SECONDS) nextPerson(game)
     return []
   }
   if (!hit?.lethal) bleed(game)
@@ -211,7 +284,8 @@ function updatePerson(game: Game): GameEvent[] {
   stumble(person, STEP)
   const end = reactionTime(hit.reaction)
   if (!hit.lethal && hit.age >= end + WOUND_REST) settle(person, time)
-  if (hit.lethal && hit.age >= end + NEXT_PERSON_REST) nextPerson(game)
+  const done = hit.lethal && hit.age >= end + NEXT_PERSON_REST
+  if (done && game.discoveredFor === null) nextPerson(game)
   const thud = thudTime(hit.reaction)
   return before < thud && hit.age >= thud ? ['thud'] : []
 }

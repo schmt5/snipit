@@ -11,7 +11,7 @@ import {
   type Zone,
 } from './falls.ts'
 import { GAIT_CYCLE, GAIT_SPEED, gaitAngles, type Gait } from './gait.ts'
-import { groundAt, type Point, type Spot } from './island.ts'
+import { groundAt, type Point, type Spot } from './terrain.ts'
 
 /** Einschuss am Körper. Wandert bei jeder Bewegung mit. */
 export interface Wound {
@@ -39,7 +39,7 @@ export interface Hit {
   age: number
 }
 
-/** Flucht ins nächste Gebüsch nach einer Verletzung. */
+/** Flucht ins nächste Gebüsch, verletzt oder erschrocken. */
 export interface Flight {
   gait: Gait
   swap: Swap
@@ -241,19 +241,9 @@ function placeOf(pose: Pose, height: number, point: Point): Place | null {
   return null
 }
 
-/**
- * Kopf, Brust und Bauch sind tödlich. Arm und Bein verletzen nur, erst ein zweiter Treffer dort ist
- * ebenfalls tödlich.
- */
-const isLethal = (zone: Zone, wounds: Wound[]) =>
-  (zone !== 'arm' && zone !== 'leg') || wounds.length > 0
-
-function reactionTo(zone: Zone, lethal: boolean, low: boolean): Reaction {
-  if (zone === 'arm' || zone === 'leg') {
-    if (!lethal) return `${zone}Wound`
-    return low ? 'limbLow' : zone
-  }
-  return low ? `${zone}Low` : zone
+function reactionTo(zone: Zone, low: boolean): Reaction {
+  if (!low) return zone
+  return zone === 'head' ? 'headLow' : 'woundLow'
 }
 
 /** Trifft der Schuss, beginnt die Reaktion darauf. */
@@ -263,14 +253,14 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
   if (!place) return null
   const { zone, ...where } = place
   const { kneeling } = person
-  const lethal = isLethal(zone, person.wounds)
   const wound = { ...where, at: time }
   const hit: Hit = {
     zone,
-    lethal,
+    // Alles andere verletzt nur, egal wie oft
+    lethal: zone === 'head',
     wound,
     point,
-    reaction: reactionTo(zone, lethal, kneeling !== null),
+    reaction: reactionTo(zone, kneeling !== null),
     start: anglesOf(person, time),
     swap: {
       arms: zone === 'arm' && place.side === 0,
@@ -278,27 +268,52 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
     },
     age: 0,
   }
-  if (hit.reaction === 'legWound') person.kneeling = place.side
+  if (hit.reaction === 'leg') person.kneeling = place.side
   person.wounds.push(wound)
   person.hit = hit
   return hit
 }
 
 /** So lange zögert die Person, bevor sie flieht. */
-const HESITATE_SECONDS: Record<Gait, number> = { run: 0.15, limp: 0.9 }
-/** So lange dauert der Übergang von der Verletzung in den Gang. */
-const RISE_SECONDS: Record<Gait, number> = { run: 0.5, limp: 0.9 }
+const HESITATE_SECONDS: Record<Gait, number> = { sprint: 0.25, run: 0.15, stagger: 0.35, limp: 0.9 }
+/** So lange dauert der Übergang vom Stand oder von der Verletzung in den Gang. */
+const RISE_SECONDS: Record<Gait, number> = { sprint: 0.35, run: 0.5, stagger: 0.7, limp: 0.9 }
 
 /** Nach einer Verletzung bleibt die Person kurz in der letzten Haltung und flieht dann. */
 export function settle(person: Person, time: number): void {
   if (!person.hit) return
   const { reaction, swap, start } = person.hit
-  const gait = reaction === 'legWound' ? 'limp' : 'run'
+  // Auch frühere Verletzungen zählen: Mit verletztem Bein humpelt sie, egal was danach getroffen wird
+  const leg = person.wounds.findLast(({ part }) => part === 'legs')
+  const isBodyHurt = person.wounds.some(({ part }) => part === 'torso')
+  const gait = leg ? 'limp' : isBodyHurt ? 'stagger' : 'run'
   person.rest = reactionAngles(reaction, swap, start, reactionTime(reaction))
   person.restSince = time
   person.hit = null
-  person.flight = { gait, swap, from: person.rest, age: -HESITATE_SECONDS[gait], phase: 0 }
+  person.flight = { gait, swap: { arms: swap.arms, legs: leg?.side === 0 }, from: person.rest, age: -HESITATE_SECONDS[gait], phase: 0 }
 }
+
+/** So nah am Körper erschreckt ein Einschlag, in Körpergrössen. */
+const SCARE_DISTANCE = 1.2
+
+/** Ein Schuss knapp daneben erschreckt die Person, und sie rennt davon. */
+export function scare(person: Person, time: number, point: Point): void {
+  if (person.hit || person.flight) return
+  const { head, hip } = poseOf(person, time)
+  const feet = { x: hip.x, y: groundAt(person.spot, hip.x) }
+  if (nearest(point, head, feet).distance > SCARE_DISTANCE * person.spot.height) return
+  person.flight = {
+    gait: 'sprint',
+    swap: { arms: false, legs: false },
+    from: person.rest,
+    age: -HESITATE_SECONDS.sprint,
+    phase: 0,
+  }
+}
+
+/** Lebt und weiss, dass jemand schiesst. */
+export const isAlarmed = ({ hit, wounds, flight }: Person) =>
+  !hit?.lethal && (wounds.length > 0 || flight !== null)
 
 /** Lässt die Person fliehen und meldet, ob sie das Gebüsch erreicht hat. */
 export function flee(person: Person, time: number, seconds: number): boolean {

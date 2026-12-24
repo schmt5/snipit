@@ -27,7 +27,7 @@ export function GamePage() {
             </button>
           </div>
           <dl>
-            <dt>Zielfernrohr</dt>
+            <dt>Feldstecher und Zielfernrohr wechseln</dt>
             <dd>rechte Maustaste</dd>
             <dt>Schuss</dt>
             <dd>linke Maustaste</dd>

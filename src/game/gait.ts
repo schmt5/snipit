@@ -1,14 +1,42 @@
 import type { Angles } from './falls.ts'
 
-/** Gangart auf der Flucht. Wie bei den Reaktionen ist immer Arm oder Bein vorne verletzt. */
-export type Gait = 'run' | 'limp'
+/**
+ * Gangart auf der Flucht: `sprint` unverletzt, `run` mit verletztem Arm, `stagger` nach einem Treffer in
+ * Brust oder Bauch, `limp` mit verletztem Bein.
+ * Wie bei den Reaktionen ist immer Arm oder Bein vorne verletzt.
+ */
+export type Gait = 'sprint' | 'run' | 'stagger' | 'limp'
 
 /** Tempo in Körpergrössen pro Sekunde. */
-export const GAIT_SPEED: Record<Gait, number> = { run: 0.85, limp: 0.36 }
+export const GAIT_SPEED: Record<Gait, number> = { sprint: 1.2, run: 0.85, stagger: 0.52, limp: 0.36 }
 /** Zurückgelegter Weg für einen Doppelschritt, in Körpergrössen. Sonst rutschen die Füsse. */
-export const GAIT_CYCLE: Record<Gait, number> = { run: 0.92, limp: 0.56 }
+export const GAIT_CYCLE: Record<Gait, number> = { sprint: 1.14, run: 0.92, stagger: 0.62, limp: 0.56 }
 
 const GAITS: Record<Gait, (phase: number) => Angles> = {
+  // Erschrocken, aber unverletzt: grosse Schritte, die Arme schwingen gegengleich mit
+  sprint: (phase) => {
+    const leg = (p: number) => {
+      const thigh = 8 + 36 * Math.sin(p)
+      return [thigh, thigh - 8 - 66 * Math.max(0, Math.cos(p))]
+    }
+    const [legF1, legF2] = leg(phase)
+    const [legB1, legB2] = leg(phase + Math.PI)
+    const swing = 44 * Math.sin(phase)
+    return {
+      x: 0,
+      turn: 1,
+      torso: 14 + 2 * Math.sin(phase * 2),
+      head: -6,
+      armF1: -swing,
+      armF2: 78 - swing,
+      armB1: swing,
+      armB2: 78 + swing,
+      legF1,
+      legF2,
+      legB1,
+      legB2,
+    }
+  },
   // Gebückt, der verletzte Arm baumelt, die andere Hand hält ihn
   run: (phase) => {
     const leg = (p: number) => {
@@ -27,6 +55,30 @@ const GAITS: Record<Gait, (phase: number) => Angles> = {
       armF2: 20 + 9 * swing,
       armB1: 40 + 4 * swing,
       armB2: 96,
+      legF1,
+      legF2,
+      legB1,
+      legB2,
+    }
+  },
+  // Tief gebückt mit kurzen Schritten, beide Hände am Körper
+  stagger: (phase) => {
+    const leg = (p: number) => {
+      const thigh = 10 + 19 * Math.sin(p)
+      return [thigh, thigh - 16 - 30 * Math.max(0, Math.cos(p))]
+    }
+    const [legF1, legF2] = leg(phase)
+    const [legB1, legB2] = leg(phase + Math.PI)
+    const swing = Math.sin(phase * 2)
+    return {
+      x: 0,
+      turn: 1,
+      torso: 33 + 3 * swing + 3 * Math.sin(phase),
+      head: 2 - 4 * swing,
+      armF1: -40 + 3 * swing,
+      armF2: 75 + 3 * swing,
+      armB1: -32 - 3 * swing,
+      armB2: 82,
       legF1,
       legF2,
       legB1,

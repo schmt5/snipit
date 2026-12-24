@@ -1,5 +1,5 @@
 import type { Zone } from './falls.ts'
-import type { Point } from './island.ts'
+import type { Point } from './terrain.ts'
 
 /** Tropfen auf einer Wurfbahn. Masse in Anteilen der Körpergrösse, Zeiten in Sekunden. */
 export interface Drop {

@@ -1,5 +1,5 @@
 import { SCOPE_ZOOM, STEP } from '../../game/game.ts'
-import { WORLD, type Point } from '../../game/island.ts'
+import { WORLD, type Point } from '../../game/terrain.ts'
 import { listenToPhone } from '../link.ts'
 import type { PhoneMessage } from '../messages.ts'
 import { PhoneAim, SCREEN_WIDTH_CM, type PhoneAimSettings } from '../phoneAim.ts'

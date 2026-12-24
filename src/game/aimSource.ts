@@ -1,5 +1,5 @@
-import { SCOPE_ZOOM, STEP, type Input } from './game.ts'
-import { WORLD, type Point } from './island.ts'
+import { scopeAmount, STEP, type Input } from './game.ts'
+import { toAimArea, WORLD, type Point } from './terrain.ts'
 
 /**
  * Woher das Spiel erfährt, wohin der Lauf zeigt. Die Maus ist die erste Quelle, die Attrappe kommt
@@ -35,8 +35,6 @@ export function sway(seconds: number): Point {
 /** Sekunden, die der Lauf der Hand nachhinkt. Gibt dem Gewehr etwas Gewicht. */
 const LAG = 0.035
 
-const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value))
-
 /** Rechnet Mausbewegungen in einen Zielpunkt um. Kennt weder Browser noch Canvas. */
 export class MouseAim implements AimSource {
   private hand: Point = { x: WORLD.width / 2, y: WORLD.height / 2 }
@@ -60,16 +58,15 @@ export class MouseAim implements AimSource {
   }
 
   read(seconds: number, zoom: number, swayStrength = 1): Input {
-    // Durch den Zoom geteilt bewegt sich das Bild im Zielfernrohr gleich schnell wie die Maus
-    this.hand.x = clamp(this.hand.x + this.moved.x / zoom, WORLD.width)
-    this.hand.y = clamp(this.hand.y + this.moved.y / zoom, WORLD.height)
+    // Durch den Zoom geteilt gleitet das Bild gleich schnell wie die Maus
+    this.hand = toAimArea({ x: this.hand.x + this.moved.x / zoom, y: this.hand.y + this.moved.y / zoom })
     this.moved = { x: 0, y: 0 }
     const follow = 1 - Math.exp(-STEP / LAG)
     this.barrel.x += (this.hand.x - this.barrel.x) * follow
     this.barrel.y += (this.hand.y - this.barrel.y) * follow
 
-    // Ohne Zielfernrohr steht das Fadenkreuz ruhig
-    const strength = (swayStrength * (zoom - 1)) / (SCOPE_ZOOM - 1)
+    // Der Feldstecher ist ruhig
+    const strength = swayStrength * scopeAmount(zoom)
     const offset = sway(seconds)
     const input = {
       aim: { x: this.barrel.x + offset.x * strength, y: this.barrel.y + offset.y * strength },

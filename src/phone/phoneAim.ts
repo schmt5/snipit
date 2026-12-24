@@ -1,6 +1,6 @@
 import type { AimSource } from '../game/aimSource.ts'
-import { SCOPE_ZOOM, STEP, type Input } from '../game/game.ts'
-import { WORLD, type Point } from '../game/island.ts'
+import { scopeAmount, STEP, type Input } from '../game/game.ts'
+import { toAimArea, WORLD, type Point } from '../game/terrain.ts'
 import type { PhoneMessage } from './messages.ts'
 import { angleBetween, type Direction } from './orientation.ts'
 
@@ -84,7 +84,7 @@ export class PhoneAim implements AimSource {
   }
 
   read(_seconds: number, zoom: number): Input {
-    const scoped = Math.log(zoom) / Math.log(SCOPE_ZOOM)
+    const scoped = scopeAmount(zoom)
     const gain = this.settings.scopeDamping ** -scoped
     const before = this.pointed
     if (this.direction) this.pointed = this.pointAt(this.direction)
@@ -95,7 +95,7 @@ export class PhoneAim implements AimSource {
     this.hand.y += (this.pointed.y - before.y) * gain
     this.hand.x += (this.pointed.x - this.hand.x) * back
     this.hand.y += (this.pointed.y - this.hand.y) * back
-    if (scoped > 0) this.hand = toWorld(this.hand)
+    if (scoped > 0) this.hand = toAimArea(this.hand)
 
     const follow = 1 - Math.exp(-STEP / LAG)
     this.barrel.x += (this.hand.x - this.barrel.x) * follow
@@ -107,7 +107,7 @@ export class PhoneAim implements AimSource {
       aim.x = this.hand.x + (shot.x - this.pointed.x) * gain
       aim.y = this.hand.y + (shot.y - this.pointed.y) * gain
     }
-    const input = { aim: toWorld(aim), fire: this.fire, toggleScope: this.toggleScope }
+    const input = { aim: toAimArea(aim), fire: this.fire, toggleScope: this.toggleScope }
     this.shot = null
     this.fire = false
     this.toggleScope = false
@@ -135,7 +135,3 @@ export class PhoneAim implements AimSource {
   }
 }
 
-const toWorld = ({ x, y }: Point): Point => ({
-  x: clamp(x, 0, WORLD.width),
-  y: clamp(y, 0, WORLD.height),
-})

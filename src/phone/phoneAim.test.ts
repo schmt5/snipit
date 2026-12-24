@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SCOPE_ZOOM } from '../game/game.ts'
-import { WORLD } from '../game/island.ts'
+import { AIM_AREA, WORLD } from '../game/terrain.ts'
 import { PhoneAim } from './phoneAim.ts'
 
 const CENTER = { x: WORLD.width / 2, y: WORLD.height / 2 }
@@ -44,10 +44,10 @@ describe('PhoneAim', () => {
     expect(settle(aim).x).toBeCloseTo(CENTER.x + 60 * Math.tan(Math.PI / 36) * CM * 2, 0)
   })
 
-  it('bleibt in der Szene', () => {
+  it('bleibt im Zielbereich', () => {
     const aim = centered()
     aim.receive({ type: 'aim', direction: { yaw: 120, pitch: -89 } })
-    expect(settle(aim)).toEqual({ x: WORLD.width, y: WORLD.height })
+    expect(settle(aim)).toEqual({ x: AIM_AREA.right, y: AIM_AREA.bottom })
   })
 
   it('dämpft im Zielfernrohr und kehrt danach zur Richtung des Handys zurück', () => {

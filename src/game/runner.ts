@@ -4,7 +4,7 @@ import { loadSettings } from '../phone/settingsStorage.ts'
 import { MouseAim } from './aimSource.ts'
 import { drawGame } from './draw.ts'
 import { createGame, STEP, step, timeScale, zoomOf } from './game.ts'
-import { WORLD } from './island.ts'
+import { WORLD } from './terrain.ts'
 import { Sound } from './sound.ts'
 
 /** Nach einem Aussetzer wird höchstens so viel nachgerechnet. */
@@ -72,7 +72,8 @@ export class GameRunner {
         canvas.width = width
         canvas.height = Math.round((width * WORLD.height) / WORLD.width)
       }
-      drawGame(ctx, this.game, reducedMotion.matches)
+      // In einem ausgeblendeten Bereich hat das Canvas keine Fläche
+      if (width > 0) drawGame(ctx, this.game, reducedMotion.matches)
       request = requestAnimationFrame(frame)
     }
     let request = requestAnimationFrame(frame)

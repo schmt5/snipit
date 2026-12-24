@@ -3,7 +3,7 @@
 2D-Sniper-Spiel im Browser, gesteuert mit einer Gewehrattrappe vor der Laptop-Kamera. Zurzeit gibt es:
 
 - `/`: die Kugelerkennung
-- `/spiel/`: Zielen und Schiessen auf einer Insel, spielbar mit der Maus
+- `/spiel/`: Zielen und Schiessen in einem Flusstal, spielbar mit der Maus
 - `/anleitung/`: die Bauanleitung für die Attrappe
 - `/handy/test.html`: Zielen mit dem Gyroskop eines Android-Handys, mit Messwerten
 

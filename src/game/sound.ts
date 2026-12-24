@@ -62,7 +62,7 @@ export function playBolt(audio: Audio, out: AudioNode, at: number): void {
   }
 }
 
-const IMPACT_TONES = { sand: 700, grass: 480, water: 1500 }
+const IMPACT_TONES = { sand: 700, grass: 480, water: 1500, wood: 1100, stone: 2400 }
 
 /** Hörbarer Atemzug: Rauschen, das an- und wieder abschwillt. */
 function playBreath(audio: Audio, out: AudioNode, at: number, tone: number, peak: number, seconds: number) {
@@ -101,12 +101,17 @@ export function playEvent(audio: Audio, out: AudioNode, event: GameEvent, at: nu
   } else if (event === 'heartbeat') {
     thump(audio, out, at, 0.4, 0.13, 110, 60)
     thump(audio, out, at + 0.17, 0.28, 0.12, 95, 55)
+  } else if (event === 'metal') {
+    // Heller Klang, der kurz nachschwingt
+    burst(audio, out, at, 0.5, 0.05, filter(audio, 'highpass', 1800))
+    thump(audio, out, at, 0.18, 0.35, 1450, 1380)
+    thump(audio, out, at, 0.1, 0.22, 2630, 2560)
   } else if (event !== 'sky') {
     burst(audio, out, at, 0.9, event === 'water' ? 0.4 : 0.16, filter(audio, 'lowpass', IMPACT_TONES[event]))
   }
 }
 
-/** Leises Meeresrauschen, das langsam an- und abschwillt. */
+/** Leises Rauschen des Flusses, das langsam an- und abschwillt. */
 export function playSea(audio: Audio, out: AudioNode): void {
   const source = noise(audio, 8)
   source.loop = true
