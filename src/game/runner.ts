@@ -30,6 +30,7 @@ export class GameRunner {
   private canvas: HTMLCanvasElement | null = null
   private playing = false
   private breathPressed = false
+  private duckPressed = false
 
   readonly isPlaying = () => this.playing
 
@@ -70,6 +71,7 @@ export class GameRunner {
         const { time, breath, raise } = this.game
         const input = this.source().read(time, easeRaise(raise), breath.sway)
         input.holdBreath = this.breathPressed && this.phoneState === 'missing'
+        input.duck ||= this.duckPressed
         for (const event of step(this.game, input)) this.sound.play(event)
         pending -= STEP
       }
@@ -121,9 +123,12 @@ export class GameRunner {
     document.addEventListener('pointerlockchange', onLockChange, { signal })
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') pause()
-      if (event.code !== 'Space' || !this.playing) return
+      if (!this.playing) return
+      const isDown = event.type === 'keydown'
+      if (event.key === 'Shift') this.breathPressed = isDown
+      if (event.code !== 'Space') return
       event.preventDefault()
-      this.breathPressed = event.type === 'keydown'
+      this.duckPressed = isDown
     }
     document.addEventListener('keydown', onKey, { signal })
     document.addEventListener('keyup', onKey, { signal })
@@ -152,6 +157,7 @@ export class GameRunner {
     if (this.playing === playing) return
     this.playing = playing
     this.breathPressed = false
+    this.duckPressed = false
     if (!playing) this.sound.pause()
     this.notify()
   }
@@ -162,6 +168,8 @@ export class GameRunner {
     const state = connected ? (sighted ? 'sighted' : 'blind') : 'missing'
     if (this.phoneState === state) return
     this.phoneState = state
+    // Das Loslassen der Taste käme nicht mehr an
+    if (state === 'missing') this.phone.duck = false
     this.notify()
   }
 

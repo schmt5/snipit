@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { MouseAim, sway } from './aimSource.ts'
 import {
   AIM_ZOOM,
-  ALARM_SECONDS,
   createGame as createNewGame,
   HIP_SPREAD,
+  MAX_HEALTH,
+  MAX_SHOOTERS,
   recoil,
   RELOAD_SECONDS,
   RESTART_SECONDS,
@@ -16,26 +17,30 @@ import {
   type Input,
 } from './game.ts'
 import { distanceOf, flightSeconds, landingDistance } from './ballistics.ts'
-import { propAt, surfaceAt } from './scenery.ts'
-import { AIM_AREA, deckY, depthOf, groundAt, isCovered, personHeight, SPOTS, toAimArea, WORLD, type Point, type Spot } from './terrain.ts'
+import { hits } from './pen.ts'
+import { getScenery, isCovered, propAt, surfaceAt } from './scenery.ts'
+import { AIM_AREA, coverFoot, deckY, depthOf, groundAt, personHeight, SPOTS, toAimArea, WORLD, type Point, type Spot } from './terrain.ts'
 import { reactionTime, STANDING, type Zone } from './falls.ts'
 import { GAIT_SPEED } from './gait.ts'
-import { createPerson, HEAD_RADIUS, MAX_DAMAGE, poseOf, scare, shootPerson, speedOf, type Pose } from './person.ts'
+import { alarm, createPerson, HEAD_RADIUS, isAlive, isShooting, MAX_DAMAGE, poseOf, shootPerson, speedOf, type Pose } from './person.ts'
 import { BOLT, reloadAt, rifleOf } from './rifle.ts'
 import { RANGE } from './stroll.ts'
 import { createView, toScene, toScreen, updateView } from './view.ts'
 
 const SKY = { x: 800, y: 50 }
 
-/** Neues Spiel mit dem Gewehr im Anschlag, weil der Schuss nur so genau trifft. */
-const createGame = (seed: number): Game => ({ ...createNewGame(seed), aiming: true, raise: 1 })
-
-/** Neues Spiel mit der Person an diesem Platz. */
+/** Neues Spiel gegen einen einzigen Gegner an diesem Platz, mit dem Gewehr im Anschlag. */
 function createGameAt(spot: Spot, direction: 1 | -1 = 1, seed = 2): Game {
-  const game = createGame(seed)
-  game.person = createPerson(spot, direction, game.random)
+  const game: Game = { ...createNewGame(seed), aiming: true, raise: 1 }
+  game.soldiers = [createPerson(spot, direction, game.random)]
   return game
 }
+
+const createGame = (seed: number): Game => createGameAt(SPOTS[2], 1, seed)
+
+/** Der einzige Gegner. */
+const foe = (game: Game) => game.soldiers[0]
+const killsOf = (game: Game) => game.soldiers.filter((soldier) => !isAlive(soldier)).length
 
 /** Zielt auf einen Punkt der Szene. Der Abzug gilt nur im ersten Zeittakt, wie bei der echten Eingabe. */
 function run(game: Game, seconds: number, { aim = SKY, fire = false } = {}): GameEvent[] {
@@ -47,14 +52,17 @@ function run(game: Game, seconds: number, { aim = SKY, fire = false } = {}): Gam
   return events
 }
 
-const distance = (game: Game) => distanceOf(game.person.spot.height)
+const distance = (game: Game) => distanceOf(foe(game).spot.height)
 const shoot = (game: Game, aim: Point, seconds = 1) => run(game, seconds, { aim, fire: true })
 const flight = (game: Game) => flightSeconds(distance(game))
-const headOf = (game: Game) => poseOf(game.person, game.time).head
+const headOf = (game: Game) => poseOf(foe(game), game.time).head
 
 /** Wartet, bis die Person mindestens eine Sekunde lang still steht. */
 function untilStanding(game: Game): void {
-  const rest = () => (game.person.stroll ? game.person.stroll.pause - game.person.stroll.age : 0)
+  const rest = () => {
+    const { stroll } = foe(game)
+    return stroll ? stroll.pause - stroll.age : 0
+  }
   while (rest() < 1) run(game, STEP)
 }
 
@@ -64,15 +72,15 @@ describe('Schuss', () => {
     const head = headOf(game)
     expect(shoot(game, head, flight(game) - 0.02)).toEqual(['shot'])
     expect(run(game, 0.05, { aim: head })).toEqual(['hit'])
-    expect(game.person.hit).not.toBeNull()
+    expect(foe(game).hit).not.toBeNull()
   })
 
   it('geht knapp neben dem Kopf vorbei', () => {
     const game = createGame(1)
     const head = headOf(game)
-    const { height } = game.person.spot
+    const { height } = foe(game).spot
     expect(shoot(game, { x: head.x + height * 0.11, y: head.y })).toEqual(['shot', 'water'])
-    expect(game.person.hit).toBeNull()
+    expect(foe(game).hit).toBeNull()
   })
 
   it('zählt der Moment des Abdrückens, nicht die Bewegung danach', () => {
@@ -104,7 +112,7 @@ describe('Distanz', () => {
     for (const spot of SPOTS) {
       const game = createGameAt(spot)
       expect(shoot(game, headOf(game))).toContain('hit')
-      expect(game.person.hit?.zone).toBe('head')
+      expect(foe(game).hit?.zone).toBe('head')
     }
   })
 
@@ -134,7 +142,7 @@ describe('Einschlag', () => {
     ['sky', 'Berg', 450, 190],
     ['water', 'Fluss', 740, 440],
     ['sand', 'Weg', 640, 760],
-    ['grass', 'Wiese', 980, 700],
+    ['grass', 'Wiese', 860, 690],
     ['grass', 'Baumkrone', 1575, 400],
     ['wood', 'Scheune', 500, 400],
     ['wood', 'Turm hinter dem Fluss', 965, 275],
@@ -153,22 +161,12 @@ describe('Einschlag', () => {
 const FIRM = ['sand', 'grass', 'wood']
 
 describe('Zielperson', () => {
-  it('steht nach einem Treffer an einem anderen Platz wieder da', () => {
-    const game = createGame(4)
-    for (let i = 0; i < 30; i++) {
-      const before = game.person.spot
-      expect(shoot(game, headOf(game), 1)).toContain('hit')
-      run(game, 5)
-      expect(game.person.spot).not.toBe(before)
-      expect(game.person.hit).toBeNull()
-      untilStanding(game)
-    }
-  })
-
-  it('steht und flieht überall auf festem Boden', () => {
+  it('steht und läuft überall auf festem Boden', () => {
     for (const { x: from, coverX, ground } of SPOTS) {
       for (let x = Math.min(from, coverX); x <= Math.max(from, coverX); x += 5) {
-        expect(FIRM).toContain(surfaceAt({ x, y: ground(x) }))
+        // Ohne die Deckungen, die davor stehen
+        const below = getScenery().props.findLast((prop) => hits(prop, { x, y: ground(x) }))
+        expect(FIRM).toContain(below?.surface)
       }
     }
   })
@@ -186,7 +184,7 @@ describe('Zielperson', () => {
 
 /** Zielpunkt für jede Trefferstelle in der aktuellen Haltung. */
 function pointOn(game: Game, zone: Zone, side = 1): Point {
-  const { head, neck, hip, arms, legs } = poseOf(game.person, game.time)
+  const { head, neck, hip, arms, legs } = poseOf(foe(game), game.time)
   const between = (a: Point, b: Point, t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
   return {
     head,
@@ -213,24 +211,24 @@ const footHeight = ({ legs }: Pose, { ground, height }: Spot) =>
 
 /** Spielt die laufende Reaktion ab und prüft, dass nichts springt oder im Boden steckt. */
 function watchReaction(game: Game) {
-  const { spot, hit } = game.person
-  let previous = poseOf(game.person, game.time)
+  const { spot, hit } = foe(game)
+  let previous = poseOf(foe(game), game.time)
   for (let t = hit!.age; t < reactionTime(hit!.reaction) + 0.5; t += STEP) {
     run(game, STEP)
-    const pose = poseOf(game.person, game.time)
+    const pose = poseOf(foe(game), game.time)
     for (const p of pointsOf(pose)) expect(p.y).toBeLessThan(spot.ground(p.x) + 0.001 + spot.height * 0.02)
     expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.1)
     previous = pose
   }
 }
 
-/** Wartet, bis die Person im Gebüsch ist, und prüft, dass sie ohne Sprünge und mit den Füssen am Boden flieht. */
-function watchFlight(game: Game) {
-  const { spot } = game.person
-  let previous = poseOf(game.person, game.time)
-  while (game.escapedFor === null) {
+/** Wartet, bis die Person in Deckung ist, und prüft, dass sie ohne Sprünge und mit den Füssen am Boden läuft. */
+function watchDash(game: Game) {
+  const { spot } = foe(game)
+  let previous = poseOf(foe(game), game.time)
+  while (!foe(game).guard) {
     run(game, STEP)
-    const pose = poseOf(game.person, game.time)
+    const pose = poseOf(foe(game), game.time)
     expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.1)
     expect(Math.abs(footHeight(pose, spot))).toBeLessThan(0.06)
     previous = pose
@@ -239,14 +237,14 @@ function watchFlight(game: Game) {
 
 const hitZone = (zone: Zone, side = 1, game = createGame(2)) => {
   shoot(game, pointOn(game, zone, side), flight(game) + 0.05)
-  expect(game.person.hit).toMatchObject({ zone })
+  expect(foe(game).hit).toMatchObject({ zone })
   return game
 }
 
 function expectLying(game: Game) {
-  const { spot, hit } = game.person
+  const { spot, hit } = foe(game)
   expect(hit?.lethal).toBe(true)
-  const { head, hip } = poseOf(game.person, game.time)
+  const { head, hip } = poseOf(foe(game), game.time)
   expect(spot.y - head.y).toBeLessThan(spot.height * 0.2)
   expect(spot.y - hip.y).toBeLessThan(spot.height * 0.15)
 }
@@ -255,8 +253,8 @@ function expectLying(game: Game) {
 const wound = (zone: Zone, side = 1) => {
   const game = hitZone(zone, side)
   watchReaction(game)
-  // Ohne Flucht, damit die Haltung nach der Verletzung geprüft werden kann
-  game.person.flight = null
+  // Ohne Lauf zur Deckung, damit die Haltung nach der Verletzung geprüft werden kann
+  foe(game).dash = null
   run(game, 1)
   return game
 }
@@ -272,9 +270,10 @@ describe('Treffer', () => {
 
   it.each(['chest', 'belly'] as const)('%s verletzt nur, die Person bleibt gebückt stehen', (zone) => {
     const game = wound(zone)
-    const { person, time } = game
+    const { time } = game
+    const person = foe(game)
     expect(person).toMatchObject({ hit: null, kneeling: null })
-    expect(game.kills).toBe(0)
+    expect(killsOf(game)).toBe(0)
     const headHeight = person.spot.y - poseOf(person, time).head.y
     expect(headHeight).toBeLessThan(person.spot.height * 0.92)
     expect(headHeight).toBeGreaterThan(person.spot.height * 0.6)
@@ -282,14 +281,16 @@ describe('Treffer', () => {
 
   it.each(SIDES)('Arm (Seite %i) verletzt nur, die Person bleibt stehen', (side) => {
     const game = wound('arm', side)
-    const { person, time } = game
+    const { time } = game
+    const person = foe(game)
     expect(person).toMatchObject({ hit: null, kneeling: null })
     expect(person.spot.y - poseOf(person, time).head.y).toBeGreaterThan(person.spot.height * 0.8)
   })
 
   it.each(SIDES)('Bein (Seite %i) verletzt nur, die Person geht aufs Knie', (side) => {
     const game = wound('leg', side)
-    const { person, time } = game
+    const { time } = game
+    const person = foe(game)
     expect(person).toMatchObject({ hit: null, kneeling: side })
     const headHeight = person.spot.y - poseOf(person, time).head.y
     expect(headHeight).toBeLessThan(person.spot.height * 0.8)
@@ -301,12 +302,12 @@ describe('Treffer', () => {
     const killed = hitZone('head', 1, wound(first, side))
     watchReaction(killed)
     expectLying(killed)
-    expect(killed.kills).toBe(1)
+    expect(killsOf(killed)).toBe(1)
   })
 
   /** Trifft genau diese Stelle. Der Arm liegt oft vor dem Körper, darum ohne Flug der Kugel. */
   const strike = (game: Game, zone: Zone) => {
-    const hit = shootPerson(game.person, game.time, pointOn(game, zone))!
+    const hit = shootPerson(foe(game), game.time, pointOn(game, zone))!
     expect(hit.zone).toBe(zone)
     return hit
   }
@@ -316,7 +317,7 @@ describe('Treffer', () => {
     for (let shots = 1; ; shots++) {
       if (strike(game, zone).lethal) return shots
       // Aufrecht, damit die Stelle nach jeder Verletzung wieder frei liegt
-      Object.assign(game.person, { hit: null, kneeling: null, rest: STANDING })
+      Object.assign(foe(game), { hit: null, kneeling: null, rest: STANDING })
     }
   }
 
@@ -327,11 +328,11 @@ describe('Treffer', () => {
 
   it('zählt den Schaden aller Stellen zusammen', () => {
     const game = wound('leg')
-    expect(game.person.damage).toBe(34)
+    expect(foe(game).damage).toBe(34)
     shoot(game, pointOn(game, 'chest'), flight(game) + 0.05)
-    expect(game.person.hit!.damage.before).toBe(34)
-    expect(game.person.damage).toBeGreaterThan(34)
-    expect(game.person.hit!.lethal).toBe(false)
+    expect(foe(game).hit!.damage.before).toBe(34)
+    expect(foe(game).damage).toBeGreaterThan(34)
+    expect(foe(game).hit!.lethal).toBe(false)
   })
 
   it.each(SPOTS.map((_, i) => i))('fällt nach zu viel Schaden ohne Sprünge um und zählt als ausgeschaltet (Platz %i)', (i) => {
@@ -342,54 +343,38 @@ describe('Treffer', () => {
           if (low) {
             hitZone('leg', 1, game)
             watchReaction(game)
-            game.person.flight = null
+            foe(game).dash = null
             run(game, 1)
           }
-          game.person.damage = MAX_DAMAGE - 1
+          foe(game).damage = MAX_DAMAGE - 1
           shoot(game, pointOn(game, zone), flight(game) + 0.05)
           watchReaction(game)
           expectLying(game)
-          expect(game.kills).toBe(1)
-          expect(game.person.hit!.reaction).toBe(low ? 'collapseLow' : zone === 'chest' ? 'drop' : 'collapse')
+          expect(killsOf(game)).toBe(1)
+          expect(foe(game).hit!.reaction).toBe(low ? 'collapseLow' : zone === 'chest' ? 'drop' : 'collapse')
         }
       }
     }
   })
 
-  it('stirbt auch auf der Flucht am zweiten Treffer im Rumpf', () => {
-    const game = hitZone('belly')
-    while (speedOf(game.person) < game.person.spot.height * 0.3) run(game, STEP)
-    run(game, 0.5)
-    const { neck, hip } = poseOf(game.person, game.time)
+  it('stirbt auch auf dem Weg zur Deckung am zweiten Treffer im Rumpf', () => {
+    const game = hitZone('belly', 1, createGameAt(SPOTS[1]))
+    run(game, RELOAD_SECONDS)
+    while (speedOf(foe(game)) < foe(game).spot.height * 0.3) run(game, STEP)
+    const { neck, hip } = poseOf(foe(game), game.time)
     shoot(game, { x: (neck.x + hip.x) / 2, y: (neck.y + hip.y) / 2 }, flight(game) + 0.05)
     watchReaction(game)
     expectLying(game)
-    run(game, 3)
-    expect(game.person).toMatchObject({ damage: 0, wounds: [], hit: null })
-  })
-
-  it('lässt genug Zeit, um Fliehende mit weiteren Körpertreffern zu töten', () => {
-    for (const spot of SPOTS) {
-      for (const zone of ['belly', 'leg', 'arm'] as const) {
-        const game = hitZone(zone, 1, createGameAt(spot))
-        while (game.kills === 0 && game.escapedFor === null) {
-          const canShoot = game.sinceShot > RELOAD_SECONDS + 0.8 && game.closeup === 0
-          if (!canShoot || game.person.hit) run(game, STEP)
-          else shoot(game, pointOn(game, zone), flight(game) + 0.05)
-        }
-        expect(game.kills).toBe(1)
-      }
-    }
   })
 
   it('humpelt mit verletztem Bein weiter, auch wenn danach etwas anderes getroffen wird', () => {
     const game = hitZone('arm', 1, wound('leg', 0))
-    while (!game.person.flight) run(game, STEP)
-    expect(game.person.flight).toMatchObject({ gait: 'limp', swap: { legs: true } })
+    while (!foe(game).dash) run(game, STEP)
+    expect(foe(game).dash).toMatchObject({ gait: 'limp', swap: { legs: true } })
   })
 
   it('löst je nach Stelle eine andere Reaktion aus', () => {
-    const reactions = ZONES.map((zone) => hitZone(zone).person.hit!.reaction)
+    const reactions = ZONES.map((zone) => foe(hitZone(zone)).hit!.reaction)
     expect(new Set(reactions).size).toBe(ZONES.length)
   })
 
@@ -400,7 +385,12 @@ describe('Treffer', () => {
     expect(shoot(game, SKY, 0.1)).toEqual(['shot'])
   })
 
-  it('zeigt eine Nahaufnahme in Zeitlupe und kehrt danach zurück', () => {
+  it('zeigt nur bei einem tödlichen Treffer eine Nahaufnahme in Zeitlupe', () => {
+    const hurt = hitZone('arm')
+    expect(timeScale(hurt)).toBe(1)
+    run(hurt, 0.5)
+    expect(hurt.closeup).toBe(0)
+
     const game = createGame(1)
     expect(timeScale(game)).toBe(1)
     shoot(game, headOf(game), flight(game) + 0.05)
@@ -421,74 +411,188 @@ describe('Treffer', () => {
   })
 })
 
-describe('Flucht', () => {
-  /** Verletzt und wartet, bis die Person unterwegs ist. */
-  const fleeing = (zone: Zone, side = 1, spot = SPOTS[1]) => {
-    const game = hitZone(zone, side, createGameAt(spot))
-    while (speedOf(game.person) < spot.height * 0.3) run(game, STEP)
+describe('Deckung der Gegner', () => {
+  const alarmed = (spot: Spot, direction: 1 | -1 = 1) => {
+    const game = createGameAt(spot, direction)
+    shoot(game, SKY, STEP)
     return game
   }
 
-  it('führt an jedem Platz hinter das Gebüsch', () => {
+  it('suchen alle auf, sobald sie einen Schuss hören, und schiessen dann zurück', () => {
+    const game = createNewGame(5)
+    game.health = Infinity
+    run(game, 20)
+    expect(game.soldiers).toHaveLength(SPOTS.length)
+    expect(game.soldiers.every(({ stroll }) => stroll !== null)).toBe(true)
+
+    const events = shoot(game, SKY, 25)
+    for (const { x, spot, guard, firedAt } of game.soldiers) {
+      expect(x).toBe(spot.coverX)
+      expect(guard).not.toBeNull()
+      expect(firedAt).toBeGreaterThan(0)
+    }
+    expect(events.filter((event) => event === 'enemyShot').length).toBeGreaterThan(8)
+  })
+
+  it('erreichen sie ohne Sprünge und mit den Füssen am Boden, auch verletzt', () => {
     for (const spot of SPOTS) {
+      for (const direction of [1, -1] as const) watchDash(alarmed(spot, direction))
       for (const zone of ['arm', 'belly', 'leg'] as const) {
-        const game = fleeing(zone, 1, spot)
-        const events: GameEvent[] = []
-        for (let t = 0; t < 25 && !events.includes('escape'); t += STEP) events.push(...run(game, STEP))
-        expect(events).toContain('escape')
-        expect(isCovered(poseOf(game.person, game.time).hip)).toBe(true)
+        for (const side of SIDES) watchDash(hitZone(zone, side, createGameAt(spot)))
       }
     }
   })
 
-  it('lässt genug Zeit für einen zweiten Schuss, mit verletztem Bein mehr', () => {
-    const seconds = (zone: Zone) => {
-      const game = hitZone(zone)
-      while (game.closeup > 0) run(game, STEP)
-      const start = game.time
-      while (game.escapedFor === null) run(game, STEP)
-      return game.time - start
-    }
-    expect(seconds('arm')).toBeGreaterThan(4)
-    expect(seconds('leg')).toBeGreaterThan(seconds('arm') + 4)
-  })
-
-  it('läuft ohne Sprünge und mit den Füssen am Boden', () => {
-    for (const zone of ['arm', 'belly', 'leg'] as const) {
-      for (const side of SIDES) watchFlight(hitZone(zone, side))
+  it('verbirgt Geduckte fast ganz, beim Zielen sind Kopf und Brust frei', () => {
+    for (const spot of SPOTS) {
+      const game = alarmed(spot)
+      while (!foe(game).guard) run(game, STEP)
+      const isOpen = (zone: Zone) => !isCovered(pointOn(game, zone), depthOf(spot))
+      while (foe(game).guard!.age < 0.6) run(game, STEP)
+      for (const zone of ZONES) expect(isOpen(zone), `${zone} geduckt`).toBe(false)
+      while (!isShooting(foe(game))) run(game, STEP)
+      run(game, 0.6)
+      expect(isOpen('head')).toBe(true)
+      expect(isOpen('chest')).toBe(true)
+      expect(isOpen('leg')).toBe(false)
     }
   })
 
-  it.each(['arm', 'leg'] as const)('trifft Fliehende (%s) auf diese Distanz ohne Vorhalt', (zone) => {
-    const torso = (game: Game) => {
-      const { neck, hip } = poseOf(game.person, game.time)
-      return { x: (neck.x + hip.x) / 2, y: (neck.y + hip.y) / 2 }
+  it('hält Kugeln auf', () => {
+    for (const spot of SPOTS) {
+      const game = alarmed(spot)
+      while (!foe(game).guard || game.sinceShot < RELOAD_SECONDS) run(game, STEP)
+      const events = shoot(game, { x: spot.coverX, y: depthOf(spot) - spot.height * 0.2 }, 0.3)
+      expect(events[0]).toBe('shot')
+      expect(['sand', 'wood', 'metal']).toContain(events.at(-1))
+      expect(foe(game).wounds).toEqual([])
     }
-    const game = fleeing(zone)
-    run(game, 1)
-    shoot(game, torso(game), flight(game) + 0.05)
-    expect(game.person.hit).toMatchObject({ lethal: false })
-    watchReaction(game)
   })
 
-  it('hinter dem Gebüsch ist die Person geschützt', () => {
-    const game = createGame(2)
-    game.person.x = game.person.spot.coverX
-    // Ruhig umhergehend wäre sie gleich wieder an ihrem Platz
-    game.person.stroll = null
-    expect(shoot(game, poseOf(game.person, game.time).hip, flight(game) + 0.05)).toEqual(['shot', 'grass'])
-    expect(game.person.wounds).toEqual([])
+  it('lässt sie sich dort ohne Sprünge ducken, zielen und nach einem Treffer weiterkämpfen', () => {
+    for (const spot of SPOTS) {
+      const game = alarmed(spot)
+      game.health = Infinity
+      let previous = poseOf(foe(game), game.time)
+      let shots = 0
+      for (let t = 0; t < 40; t += STEP) {
+        const aims = isShooting(foe(game)) && foe(game).guard!.age > foe(game).guard!.wait + 0.6
+        const hits = aims && foe(game).wounds.length === 0
+        if (hits) shoot(game, pointOn(game, 'chest'), STEP)
+        else run(game, STEP)
+        if (foe(game).wounds.length > 0 && foe(game).firedAt === game.time) shots++
+        const pose = poseOf(foe(game), game.time)
+        // Der Einschlag selbst reisst Arme und Oberkörper sehr schnell mit
+        const limit = foe(game).hit && foe(game).hit!.age < 0.1 ? 0.2 : 0.1
+        expect(widestMove(previous, pose, spot.height)).toBeLessThan(limit)
+        previous = pose
+      }
+      expect(foe(game).damage).toBeGreaterThan(0)
+      expect(foe(game).damage).toBeLessThan(MAX_DAMAGE)
+      expect(shots).toBeGreaterThan(1)
+    }
+  })
+
+  it('zielen nie mehr als erlaubt gleichzeitig', () => {
+    const game = createNewGame(8)
+    game.health = Infinity
+    shoot(game, SKY, STEP)
+    let most = 0
+    for (let t = 0; t < 60; t += STEP) {
+      run(game, STEP)
+      most = Math.max(most, game.soldiers.filter(isShooting).length)
+    }
+    expect(most).toBe(MAX_SHOOTERS)
+  })
+})
+
+describe('Eigenes Leben', () => {
+  /** Lässt das ganze Lager auf den Spieler schiessen. */
+  const underFire = (seconds: number, duck: boolean, seed = 3) => {
+    const game = createNewGame(seed)
+    shoot(game, SKY, STEP)
+    const events: GameEvent[] = []
+    for (let t = 0; t < seconds; t += STEP) events.push(...step(game, { pointer: SKY, fire: false, toggleAim: false, duck }))
+    return { game, events }
+  }
+
+  it('bleibt in Deckung ganz, auch wenn alle schiessen', () => {
+    const { game, events } = underFire(60, true)
+    expect(events).toContain('enemyShot')
+    expect(events).toContain('cover')
+    expect(events).not.toContain('hurt')
+    expect(game).toMatchObject({ health: MAX_HEALTH, result: null })
+  })
+
+  it('ist ohne Deckung irgendwann aufgebraucht, und das Gefecht ist verloren', () => {
+    const { game, events } = underFire(60, false)
+    expect(events.filter((event) => event === 'hurt')).toHaveLength(MAX_HEALTH)
+    expect(game).toMatchObject({ health: 0, result: { won: false } })
+
+    expect(shoot(game, SKY, STEP)).not.toContain('shot')
+    expect(game).toMatchObject({ health: MAX_HEALTH, result: null })
+    expect(game.soldiers.every((soldier) => isAlive(soldier) && soldier.stroll !== null)).toBe(true)
+  })
+
+  it('schützt nicht, solange man schiessen kann, und umgekehrt', () => {
+    const game = createGame(1)
+    const press = (seconds: number, input: Partial<Input>) => {
+      const events: GameEvent[] = []
+      for (let i = 0; i < Math.round(seconds / STEP); i++) {
+        events.push(...step(game, { pointer: SKY, toggleAim: false, ...input, fire: (input.fire ?? false) && i === 0 }))
+      }
+      return events
+    }
+    press(0.4, { duck: true })
+    expect(game).toMatchObject({ duck: 1, aiming: false, raise: 0 })
+    expect(press(0.1, { duck: true, fire: true })).toEqual([])
+    press(0.4, {})
+    expect(game.duck).toBe(0)
+    expect(press(0.02, { fire: true })).toContain('shot')
+  })
+
+  it('kommt schon im Anschlag hoch, wer in Deckung auf «Zielen» drückt', () => {
+    const game = createNewGame(1)
+    const press = (seconds: number, duck: boolean) => {
+      for (let i = 0; i < seconds / STEP; i++) step(game, { pointer: SKY, fire: false, toggleAim: false, duck })
+    }
+    press(0.4, true)
+    step(game, { pointer: SKY, fire: false, toggleAim: true, duck: true })
+    press(0.4, true)
+    expect(game.raise).toBe(0)
+    press(0.5, false)
+    expect(game.raise).toBe(1)
+  })
+
+  it('gewinnt, wer alle ausschaltet, und danach beginnt ein neues Gefecht', () => {
+    const game = createNewGame(4)
+    Object.assign(game, { aiming: true, raise: 1 })
+    for (const soldier of game.soldiers) {
+      expect(game.result).toBeNull()
+      soldier.damage = MAX_DAMAGE - 1
+      shootPerson(soldier, game.time, poseOf(soldier, game.time).head)
+    }
+    run(game, STEP)
+    expect(game.result).toMatchObject({ won: true })
+    run(game, RESTART_SECONDS + 0.1)
+    run(game, STEP, { fire: true })
+    expect(game).toMatchObject({ health: MAX_HEALTH, result: null })
+    expect(killsOf(game)).toBe(0)
+  })
+
+  it('verläuft mit gleichem Startwert gleich', () => {
+    expect(JSON.stringify(underFire(30, false).game)).toBe(JSON.stringify(underFire(30, false).game))
   })
 })
 
 describe('Umhergehen', () => {
   /** Wartet, bis die Person in vollem Gang ist. */
   const untilWalking = (game: Game) => {
-    while (speedOf(game.person) < GAIT_SPEED.walk * game.person.spot.height * 0.99) run(game, STEP)
+    while (speedOf(foe(game)) < GAIT_SPEED.walk * foe(game).spot.height * 0.99) run(game, STEP)
   }
   /** Wartet, bis sie so weit vom Platz weg steht, in Doppelschritten. */
   const untilStop = (game: Game, stop: number) => {
-    while (game.person.stroll?.from !== stop) run(game, STEP)
+    while (foe(game).stroll?.from !== stop) run(game, STEP)
   }
 
   it('führt überall über festen Boden, und nichts steht vor der Person', () => {
@@ -496,7 +600,7 @@ describe('Umhergehen', () => {
       const game = createGameAt(spot)
       const xs = [RANGE.min, RANGE.max].map((stop) => {
         untilStop(game, stop)
-        return game.person.x
+        return foe(game).x
       })
       expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(2 * spot.height)
       for (let x = Math.min(...xs); x <= Math.max(...xs); x += 3) {
@@ -506,9 +610,11 @@ describe('Umhergehen', () => {
         for (const side of [-0.4, -0.2, 0, 0.2, 0.4]) {
           for (const up of [0.05, 0.25, 0.5, 0.75, 1]) {
             const point = { x: x + side * spot.height, y: y - up * spot.height }
-            expect(isCovered(point, depthOf(spot))).toBe(false)
-            // Nur das Geländer der Brücke darf vor ihr stehen
-            if (spot.ground !== deckY) expect(propAt(point)?.foot ?? 0).toBeLessThanOrEqual(y + 1)
+            expect(getScenery().screens.some((screen) => screen.foot === coverFoot(spot) && hits(screen, point))).toBe(false)
+            // Nur weiter vorne darf etwas stehen, dahinter gehört es in die feste Landschaft
+            const foot = propAt(point)?.foot ?? 0
+            const isScreen = getScenery().screens.some((screen) => screen.foot === foot)
+            if (!isScreen) expect(foot).toBeLessThanOrEqual(y + 1)
           }
         }
       }
@@ -518,13 +624,13 @@ describe('Umhergehen', () => {
   it('geht vorwärts und ohne Sprünge, und der Fuss am Boden rutscht nicht', () => {
     for (const spot of SPOTS) {
       const game = createGameAt(spot)
-      let previous = poseOf(game.person, game.time)
+      let previous = poseOf(foe(game), game.time)
       let planted = { leg: -1, x: 0 }
       for (let t = 0; t < 60; t += STEP) {
-        const { x } = game.person
+        const { x } = foe(game)
         run(game, STEP)
-        const pose = poseOf(game.person, game.time)
-        if (speedOf(game.person) > 0) expect(Math.sign(game.person.x - x)).toBe(pose.facing)
+        const pose = poseOf(foe(game), game.time)
+        if (speedOf(foe(game)) > 0) expect(Math.sign(foe(game).x - x)).toBe(pose.facing)
         expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.03)
         expect(Math.abs(footHeight(pose, spot))).toBeLessThan(0.01)
         previous = pose
@@ -532,7 +638,7 @@ describe('Umhergehen', () => {
         const feet = pose.legs.map(([, , foot]) => foot)
         const leg = spot.ground(feet[0].x) - feet[0].y < spot.ground(feet[1].x) - feet[1].y ? 0 : 1
         // Beim Umdrehen am Ort dürfen sich die Füsse bewegen
-        if (leg !== planted.leg || speedOf(game.person) === 0) planted = { leg, x: feet[leg].x }
+        if (leg !== planted.leg || speedOf(foe(game)) === 0) planted = { leg, x: feet[leg].x }
         expect(Math.abs(feet[leg].x - planted.x)).toBeLessThan(spot.height * 0.03)
       }
     }
@@ -544,12 +650,12 @@ describe('Umhergehen', () => {
       untilWalking(standing)
       untilStanding(standing)
       shoot(standing, headOf(standing), flight(standing) + 0.05)
-      expect(standing.person.hit).toMatchObject({ zone: 'head' })
+      expect(foe(standing).hit).toMatchObject({ zone: 'head' })
 
       const walking = createGameAt(spot)
       untilWalking(walking)
       shoot(walking, headOf(walking), flight(walking) + 0.05)
-      expect(walking.person.hit).toMatchObject({ zone: 'head' })
+      expect(foe(walking).hit).toMatchObject({ zone: 'head' })
     }
   })
 
@@ -559,11 +665,11 @@ describe('Umhergehen', () => {
     let isStanding = false
     for (let t = 0; t < 300; t += STEP) {
       const wasStanding = isStanding
-      isStanding = speedOf(game.person) === 0
+      isStanding = speedOf(foe(game)) === 0
       if (isStanding && !wasStanding) pauses.push({ seconds: 0, facings: [] })
       if (isStanding) {
         pauses.at(-1)!.seconds += STEP
-        pauses.at(-1)!.facings.push(poseOf(game.person, game.time).facing)
+        pauses.at(-1)!.facings.push(poseOf(foe(game), game.time).facing)
       }
       run(game, STEP)
     }
@@ -575,17 +681,17 @@ describe('Umhergehen', () => {
       expect(facings).toContain(1)
       expect(facings).toContain(-1)
     }
-    expect(game).toMatchObject({ attention: 0, person: { flight: null, wounds: [] } })
+    expect(foe(game)).toMatchObject({ dash: null, guard: null, wounds: [] })
   })
 
-  it('geht bei Treffern und nahen Schüssen ohne Sprung in Reaktion und Flucht über', () => {
+  it('geht bei Treffern und nahen Schüssen ohne Sprung in Reaktion und Lauf über', () => {
     /** Lässt die Person so lange umhergehen, dann passiert ihr etwas. */
     const surprise = (wait: number, act: (game: Game) => void) => {
       const game = createGameAt(SPOTS[2], 1, 6)
       run(game, wait)
-      const before = poseOf(game.person, game.time)
+      const before = poseOf(foe(game), game.time)
       act(game)
-      expect(widestMove(before, poseOf(game.person, game.time), 1)).toBeCloseTo(0)
+      expect(widestMove(before, poseOf(foe(game), game.time), 1)).toBeCloseTo(0)
       return { game, facing: before.facing }
     }
     const caughtTurning = new Set<number>()
@@ -595,138 +701,18 @@ describe('Umhergehen', () => {
       const side = i % 2
       for (const zone of ['head', 'chest', 'arm', 'leg'] as const) {
         const { game, facing } = surprise(wait, (game) => {
-          expect(shootPerson(game.person, game.time, pointOn(game, zone, side))).not.toBeNull()
+          expect(shootPerson(foe(game), game.time, pointOn(game, zone, side))).not.toBeNull()
         })
         // Der Einschlag selbst reisst Arme und Beine absichtlich ruckartig weg
         run(game, 0.05)
         // Trifft es sie beim Umdrehen, fällt sie zur näheren Seite
-        expect(Math.sign(poseOf(game.person, game.time).facing)).toBe(Math.sign(facing))
+        expect(Math.sign(poseOf(foe(game), game.time).facing)).toBe(Math.sign(facing))
         if (Math.abs(facing) < 1) caughtTurning.add(Math.sign(facing))
         watchReaction(game)
       }
-      watchFlight(surprise(wait, (game) => scare(game.person, game.time, headOf(game))).game)
+      watchDash(surprise(wait, (game) => alarm(foe(game), game.time, game.random)).game)
     }
     expect(caughtTurning).toEqual(new Set([1, -1]))
-  })
-
-  it('lässt nahe am Gebüsch Zeit für einen zweiten Schuss und führt am anderen Ende nicht zur Entdeckung', () => {
-    for (const spot of SPOTS) {
-      const near = createGameAt(spot)
-      untilStop(near, RANGE.max)
-      hitZone('arm', 1, near)
-      while (near.closeup > 0) run(near, STEP)
-      const start = near.time
-      while (near.escapedFor === null) run(near, STEP)
-      expect(near.time - start).toBeGreaterThan(4)
-
-      const far = createGameAt(spot)
-      untilStop(far, RANGE.min)
-      hitZone('leg', 1, far)
-      while (far.escapedFor === null) run(far, STEP)
-      expect(far.attention).toBeLessThan(1)
-    }
-  })
-})
-
-describe('Aufmerksamkeit', () => {
-  /** Schiesst so viele Körpergrössen neben die Füsse. */
-  const missBy = (game: Game, heights: number, seconds = 1) => {
-    const { x, spot } = game.person
-    // Vom Gebüsch weg, damit es den Schuss nicht aufhält
-    const side = spot.coverX > x ? -1 : 1
-    shoot(game, { x: x + side * heights * spot.height, y: groundAt(spot, x) }, seconds)
-  }
-  const untilEscape = (game: Game) => {
-    while (game.escapedFor === null) run(game, STEP)
-  }
-
-  it('bleibt bei einem sofort tödlichen Treffer und bei weiten Fehlschüssen aus', () => {
-    const game = createGame(1)
-    missBy(game, 2.5, RELOAD_SECONDS + 0.1)
-    expect(game.person.flight).toBeNull()
-    untilStanding(game)
-    shoot(game, headOf(game), 3)
-    expect(game).toMatchObject({ attention: 0, kills: 1 })
-  })
-
-  it('steigt, solange eine verletzte Person lebt', () => {
-    const game = hitZone('leg')
-    run(game, 3)
-    const early = game.attention
-    expect(early).toBeGreaterThan(0)
-    run(game, 3)
-    expect(game.attention).toBeGreaterThan(early * 1.5)
-
-    // Ohne Flucht, damit der Schuss ohne Vorhalt trifft
-    game.person.flight = null
-    shoot(game, headOf(game), flight(game) + 0.05)
-    expect(game.person.hit?.lethal).toBe(true)
-    const dead = game.attention
-    run(game, 1)
-    expect(game.attention).toBe(dead)
-  })
-
-  it('steigt auch, wenn ein naher Schuss die Person erschreckt und sie flieht', () => {
-    const game = createGame(2)
-    missBy(game, 0.8)
-    expect(game.person).toMatchObject({ wounds: [], flight: { gait: 'sprint' } })
-    const early = game.attention
-    expect(early).toBeGreaterThan(0)
-    run(game, 0.5)
-    expect(game.attention).toBeGreaterThan(early)
-  })
-
-  it('läuft erschrocken ohne Sprünge und mit den Füssen am Boden', () => {
-    for (const spot of SPOTS) {
-      for (const direction of [1, -1] as const) {
-        const game = createGameAt(spot, direction)
-        missBy(game, 0.8, flight(game) + 0.05)
-        watchFlight(game)
-      }
-    }
-  })
-
-  it('füllt sich ganz, sobald jemand entkommt, und die Runde ist verloren', () => {
-    for (const spot of SPOTS) {
-      const wounded = hitZone('leg', 1, createGameAt(spot))
-      const scared = createGameAt(spot)
-      missBy(scared, 0.8)
-      for (const game of [wounded, scared]) {
-        untilEscape(game)
-        // Bis zum Gebüsch reicht die Zeit einer einzelnen Person nie zur Entdeckung
-        expect(game.attention).toBeLessThan(1)
-        expect(game.discoveredFor).toBeNull()
-        run(game, ALARM_SECONDS)
-        expect(game.attention).toBe(1)
-        expect(game.discoveredFor).not.toBeNull()
-        // Es kommt niemand mehr nach, bis die neue Runde beginnt
-        run(game, 5)
-        expect(game.person.spot).toBe(spot)
-        run(game, STEP, { fire: true })
-        expect(game).toMatchObject({ attention: 0, kills: 0, escapedFor: null, discoveredFor: null })
-        expect(game.person.spot).not.toBe(spot)
-      }
-    }
-  })
-
-  it('beendet die Runde, wenn sie voll ist, und der Abzug startet eine neue', () => {
-    const game = createGame(2)
-    game.kills = 3
-    game.attention = 0.99
-    missBy(game, 0.8, 2)
-    expect(game.discoveredFor).not.toBeNull()
-    expect(game).toMatchObject({ attention: 1, kills: 3 })
-
-    // Ein Klick direkt nach der Entdeckung überspringt das Ergebnis nicht
-    game.discoveredFor = 0
-    expect(shoot(game, SKY, STEP)).not.toContain('shot')
-    expect(game.discoveredFor).not.toBeNull()
-
-    run(game, RESTART_SECONDS)
-    expect(shoot(game, SKY, STEP)).not.toContain('shot')
-    expect(game).toMatchObject({ attention: 0, kills: 0, discoveredFor: null })
-    expect(game.person).toMatchObject({ wounds: [], flight: null })
-    expect(shoot(game, SKY, STEP)).toContain('shot')
   })
 })
 
@@ -772,7 +758,7 @@ describe('Anschlag', () => {
     expect(view.top).toBeCloseTo(WORLD.height - WORLD.height / AIM_ZOOM)
   })
 
-  it('kann jede Person und jedes Gebüsch anvisieren', () => {
+  it('kann jeden Gegner und jede Deckung anvisieren', () => {
     for (const spot of SPOTS) {
       for (const x of [spot.x, spot.coverX]) {
         const point = { x, y: groundAt(spot, x) }

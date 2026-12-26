@@ -20,7 +20,6 @@ import {
   drawFir,
   drawFoliage,
   drawRock,
-  drawShadow,
   drawTree,
   OAK,
   OLIVE,
@@ -30,10 +29,8 @@ import {
 import { curve, inside, type Point } from './shapes.ts'
 import {
   BRIDGE_ENDS,
-  COVERS,
+  coverFoot,
   deckY,
-  depthOf,
-  groundAt,
   HORIZON,
   MARGIN,
   personHeight,
@@ -41,6 +38,7 @@ import {
   ROADS,
   SPOTS,
   WORLD,
+  type Spot,
   type Surface,
 } from './terrain.ts'
 
@@ -302,6 +300,8 @@ function objects(): Prop[] {
   for (const [x, y, size] of [[1130, 684, 10], [1012, 660, 9], [1272, 708, 14], [1420, 726, 12]]) rock(x, y, size)
   for (const [x, y, size] of [[1238, 712, 20], [946, 640, 12]]) bush(x, y, size)
 
+  for (const [x, y, size] of [[52, 650, 120], [90, 716, 150], [1500, 762, 170]]) bush(x, y, size)
+
   // Vordergrund, hier steht nie jemand dahinter
   tree(1800, 830, 600, OAK, 0, 60)
   for (const [x, y, size] of [[1590, 868, 60], [1660, 900, 90], [-20, 880, 84], [60, 916, 60]]) bush(x, y, size)
@@ -310,7 +310,7 @@ function objects(): Prop[] {
   rock(1180, 900, 24)
   placed.push([905, tallGrass(LEFT, 330, 936, 100, 61)])
   placed.push([906, tallGrass(560, 900, 946, 60, 62)])
-  placed.push([907, tallGrass(1290, RIGHT, 936, 104, 63)])
+  placed.push([907, tallGrass(1420, RIGHT, 936, 104, 63)])
   return placed.sort(([a], [b]) => a - b).map(([, prop]) => prop)
 }
 
@@ -319,9 +319,11 @@ export interface Glint extends Point {
   phase: number
 }
 
-/** Was die Person verdecken kann: Gebüsche zum Verstecken und das vordere Brückengeländer. */
+/** Was Gegner verdecken kann: ihre Deckungen und das vordere Brückengeländer. */
 export interface Screen extends Prop {
   foot: number
+  /** Hält Kugeln auf. Zwischen den Latten des Geländers fliegen sie durch. */
+  solid: boolean
 }
 
 export interface Scenery {
@@ -338,6 +340,20 @@ let scenery: Scenery | null = null
 /** Die Landschaft entsteht beim ersten Zugriff und ist immer gleich. */
 export const getScenery = (): Scenery => (scenery ??= createScenery())
 
+/** Deckung eines Gegners: Geduckt verschwindet er dahinter, stehend schaut er mit Kopf und Brust hervor. */
+function createCover(spot: Spot, i: number): Screen {
+  const { coverX: x, cover, height } = spot
+  const y = coverFoot(spot)
+  const scale = height / 1.8
+  const pen = new Pen(scale * 0.03)
+  const random = createRandom(40 + i)
+  if (cover === 'sandbags') drawSandbags(pen, x - 0.12 * scale, y, scale * 1.02, 4, 4, random, 0.34)
+  else if (cover === 'crates') drawCrate(pen, projection(x, y, scale, [0.92, -0.2], [-0.86, -0.22]), 0.96, random)
+  else for (const side of [-0.76, 0.76, 0]) drawBarrel(pen, x + side * scale, y + (side === 0 ? 0.04 * scale : 0), scale * 1.18, side === 0 ? '#9a5340' : '#7d8580')
+  const surface = { sandbags: 'sand', crates: 'wood', barrels: 'metal' } as const
+  return { ...pen.prop(surface[cover]), foot: y, solid: true }
+}
+
 function createScenery(): Scenery {
   const props = [
     mountains(),
@@ -353,13 +369,8 @@ function createScenery(): Scenery {
   ]
   const rail = new Pen(BRIDGE_METRE * 0.026)
   drawBridgeRail(rail, BRIDGE_ENDS, deckY, BRIDGE_METRE)
-  const screens = SPOTS.map((spot, i): Screen => {
-    const pen = new Pen((spot.height / 1.8) * 0.03)
-    drawShadow(pen, spot.coverX, groundAt(spot, spot.coverX) + spot.height * 0.02, spot.height * 1.02, spot.height * 0.09)
-    drawFoliage(pen, COVERS[i], SHRUB, createRandom(40 + i), 34)
-    return { ...pen.prop('grass'), foot: depthOf(spot) }
-  })
-  screens.push({ ...rail.prop('wood'), foot: Math.max(...BRIDGE_ENDS.map(deckY)) + 1 })
+  const screens = SPOTS.map(createCover)
+  screens.push({ ...rail.prop('wood'), foot: Math.max(...BRIDGE_ENDS.map(deckY)) + 1, solid: false })
   screens.sort((a, b) => a.foot - b.foot)
 
   const random = createRandom(3)
@@ -384,3 +395,7 @@ export function propAt(point: Point): Prop | undefined {
 
 /** Was ein Schuss an dieser Stelle trifft, wenn dort keine Person steht. */
 export const surfaceAt = (point: Point): Surface => propAt(point)?.surface ?? 'sky'
+
+/** Hält eine Deckung den Schuss auf, bevor er in dieser Tiefe ankommt? */
+export const isCovered = (point: Point, depth: number): boolean =>
+  getScenery().screens.some((screen) => screen.solid && screen.foot > depth && hits(screen, point))

@@ -1,13 +1,14 @@
 import { dropAt } from './blood.ts'
 import { thudTime } from './falls.ts'
-import type { Game } from './game.ts'
 import { INK, mix, shade } from './pen.ts'
 import {
   ARM_RADIUS,
+  gunOf,
   HEAD_RADIUS,
   LEG_RADIUS,
   TORSO_RADIUS,
   woundPoint,
+  type Gun,
   type Hit,
   type Person,
   type Pose,
@@ -28,8 +29,8 @@ const HAIR = '#4a3325'
 /** Breite des Umrisses als Anteil der Körpergrösse, passend zu den Gebäuden. */
 const OUTLINE = 0.011
 
-export function drawPerson(ctx: Context, { person, drops, time }: Game, pose: Pose): void {
-  const { spot, hit, wounds } = person
+export function drawPerson(ctx: Context, person: Person, time: number, pose: Pose): void {
+  const { spot, hit, wounds, drops, lostGun } = person
   const { height } = spot
   const groundY = groundAt(spot, person.x)
   const xs = [pose.head, pose.neck, pose.hip, ...pose.legs.flat()].map(({ x }) => x)
@@ -41,12 +42,22 @@ export function drawPerson(ctx: Context, { person, drops, time }: Game, pose: Po
   ctx.fill()
   if (hit?.lethal) drawPool(ctx, hit, pose, height, spot)
 
+  const gun = gunOf(person, pose)
+  if (lostGun && hit) drawLostGun(ctx, lostGun, hit, groundY, height, time)
+  if (!lostGun && gun.hold === 'back') drawGun(ctx, gun, height)
   drawArm(ctx, pose.arms[0], height, shade(JACKET, -0.25))
   drawLeg(ctx, pose.legs[0], pose.facing, height, shade(TROUSERS, -0.25))
   drawLeg(ctx, pose.legs[1], pose.facing, height, TROUSERS)
   drawTorso(ctx, pose, height)
-  drawHead(ctx, pose, height, hit)
+  const isAiming = !lostGun && gun.hold === 'shoulder'
+  if (isAiming) drawFrontHead(ctx, pose, height)
+  else drawHead(ctx, pose, height, hit)
+  if (!lostGun && gun.hold === 'hands') drawGun(ctx, gun, height)
   drawArm(ctx, pose.arms[1], height, JACKET)
+  if (isAiming) {
+    drawFrontGun(ctx, gun, height)
+    drawFlash(ctx, gun.muzzle, height, time - person.firedAt)
+  }
   if (hit?.zone === 'head') drawLostHelmet(ctx, hit, person, time)
 
   ctx.fillStyle = BLOOD
@@ -63,6 +74,79 @@ export function drawPerson(ctx: Context, { person, drops, time }: Game, pose: Po
     ctx.ellipse(x, y, drop.size * (landed ? 1.6 : 1), drop.size * (landed ? 0.6 : 1), 0, 0, 2 * Math.PI)
   }
   ctx.fill()
+}
+
+const GUN_WOOD = '#7a4f2c'
+const GUN_STEEL = '#3b3f45'
+
+function drawGun(ctx: Context, { butt, muzzle }: Gun, height: number): void {
+  const at = (t: number) => along(butt, muzzle, t)
+  limb(ctx, height * 0.02, height, GUN_STEEL, [at(0.6), muzzle])
+  limb(ctx, height * 0.034, height, GUN_WOOD, [at(0.3), at(0.8)])
+  limb(ctx, height * 0.046, height, GUN_WOOD, [butt, at(0.26)])
+  limb(ctx, height * 0.022, height * 0.5, GUN_STEEL, [at(0.36), at(0.5)])
+}
+
+/** Gewehr von vorne: Mündung mit Korn, dahinter der Schaft und die Finger der stützenden Hand. */
+function drawFrontGun(ctx: Context, { butt, muzzle }: Gun, height: number): void {
+  const oval = ({ x, y }: Point, rx: number, ry: number, color: string, outline = OUTLINE) => {
+    ctx.beginPath()
+    ctx.ellipse(x, y, rx * height, ry * height, 0, 0, 2 * Math.PI)
+    paint(ctx, color, height, outline)
+  }
+  const { x, y } = muzzle
+  oval({ x, y: (y + butt.y) / 2 }, 0.03, 0.042, GUN_WOOD)
+  for (const side of [-1, 1]) oval({ x: x + side * 0.027 * height, y: butt.y - 0.004 * height }, 0.013, 0.022, SKIN, OUTLINE * 0.6)
+  limb(ctx, height * 0.008, height * 0.5, GUN_STEEL, [{ x, y: y - 0.02 * height }, { x, y: y - 0.038 * height }])
+  oval(muzzle, 0.021, 0.021, GUN_STEEL)
+  ctx.beginPath()
+  ctx.arc(x, y, height * 0.011, 0, 2 * Math.PI)
+  ctx.fillStyle = '#0d0b0a'
+  ctx.fill()
+}
+
+const FLASH_SECONDS = 0.1
+const SMOKE_SECONDS = 0.7
+
+/** Aufblitzen und Rauch an der Mündung. Die Kugel selbst ist nicht zu sehen. */
+function drawFlash(ctx: Context, { x, y }: Point, height: number, sinceShot: number): void {
+  if (sinceShot > SMOKE_SECONDS) return
+  const t = sinceShot / SMOKE_SECONDS
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = `rgb(236 230 214 / ${0.55 * (1 - t) ** 2})`
+    ctx.beginPath()
+    ctx.arc(x + Math.cos(i * 1.9) * height * 0.1 * Math.sqrt(t), y - height * (0.12 * t + 0.02 * i * t), height * (0.03 + 0.08 * Math.sqrt(t)), 0, 2 * Math.PI)
+    ctx.fill()
+  }
+  if (sinceShot > FLASH_SECONDS) return
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, height * 0.55)
+  glow.addColorStop(0, 'rgb(255 214 120 / 0.75)')
+  glow.addColorStop(1, 'rgb(255 190 80 / 0)')
+  ctx.fillStyle = glow
+  ctx.fillRect(x - height * 0.55, y - height * 0.55, height * 1.1, height * 1.1)
+  for (const [size, color] of [[0.24, '#ffb648'], [0.14, '#fff3c4']] as const) {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    for (let i = 0; i < 14; i++) {
+      const reach = height * size * (i % 2 ? 0.42 : 0.8 + 0.2 * Math.sin(i * 5))
+      ctx.lineTo(x + Math.cos((i / 14) * 6.283) * reach, y + Math.sin((i / 14) * 6.283) * reach)
+    }
+    ctx.closePath()
+    ctx.fill()
+  }
+}
+
+/** Fällt aus den Händen und bleibt flach liegen. */
+function drawLostGun(ctx: Context, { butt, muzzle }: Gun, { wound }: Hit, ground: number, height: number, time: number): void {
+  const t = Math.min(1, (time - wound.at) / 0.45) ** 2
+  const middle = along(butt, muzzle, 0.5)
+  const side = muzzle.x < butt.x ? -1 : 1
+  const y = middle.y + (ground + height * 0.05 - middle.y) * t
+  const flat = (point: Point, end: number): Point => ({
+    x: point.x + (middle.x + side * end * height * 0.3 - point.x) * t,
+    y: point.y + (y + end * height * 0.02 - point.y) * t,
+  })
+  drawGun(ctx, { hold: 'hands', butt: flat(butt, -1), muzzle: flat(muzzle, 1) }, height)
 }
 
 /** Kleine Lache unter der Wunde, sobald der Körper liegt. */
@@ -263,6 +347,65 @@ function drawHead(ctx: Context, pose: Pose, height: number, hit: Hit | null): vo
     ctx.stroke()
     drawHelmet(ctx)
   }
+  ctx.restore()
+}
+
+/** Kopf von vorne, wenn der Gegner auf den Betrachter zielt. In Kopfradien um die Kopfmitte. */
+function drawFrontHead(ctx: Context, { head }: Pose, height: number): void {
+  const radius = HEAD_RADIUS * height
+  const unit = 1 / HEAD_RADIUS
+  ctx.save()
+  ctx.translate(head.x, head.y)
+  ctx.scale(radius, radius)
+  for (const side of [-1, 1]) {
+    ctx.beginPath()
+    ctx.ellipse(side * 0.78, 0.14, 0.15, 0.24, 0, 0, 2 * Math.PI)
+    paint(ctx, shade(SKIN, -0.15), unit, OUTLINE * 0.6)
+  }
+  ctx.beginPath()
+  ctx.moveTo(-0.76, -0.5)
+  ctx.lineTo(0.76, -0.5)
+  ctx.bezierCurveTo(0.84, 0.4, 0.56, 1.02, 0, 1.04)
+  ctx.bezierCurveTo(-0.56, 1.02, -0.84, 0.4, -0.76, -0.5)
+  ctx.closePath()
+  paint(ctx, SKIN, unit)
+  ctx.lineWidth = 0.1
+  ctx.strokeStyle = INK
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    // Brauen schräg nach innen, darunter die Augen
+    ctx.moveTo(side * 0.56, -0.12)
+    ctx.lineTo(side * 0.18, -0.02)
+    ctx.moveTo(side * 0.35, 0.04)
+    ctx.lineTo(side * 0.35, 0.16)
+  }
+  ctx.moveTo(0.02, 0.1)
+  ctx.lineTo(0.09, 0.36)
+  ctx.lineTo(-0.04, 0.38)
+  ctx.stroke()
+  ctx.strokeStyle = LEATHER
+  ctx.beginPath()
+  ctx.moveTo(-0.74, -0.1)
+  ctx.quadraticCurveTo(-0.62, 0.8, 0, 1)
+  ctx.quadraticCurveTo(0.62, 0.8, 0.74, -0.1)
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.moveTo(-1.18, -0.1)
+  ctx.bezierCurveTo(-1.1, -1.62, 1.1, -1.62, 1.18, -0.1)
+  ctx.quadraticCurveTo(0, -0.44, -1.18, -0.1)
+  ctx.closePath()
+  paint(ctx, HELMET, unit)
+  ctx.beginPath()
+  ctx.ellipse(-0.24, -0.92, 0.42, 0.16, -0.16, 0, 2 * Math.PI)
+  ctx.fillStyle = shade(HELMET, 0.2)
+  ctx.fill()
+  ctx.beginPath()
+  ctx.moveTo(-1.1, -0.36)
+  ctx.quadraticCurveTo(0, -0.7, 1.1, -0.36)
+  ctx.lineWidth = 0.1
+  ctx.strokeStyle = mix(HELMET, INK, 0.45)
+  ctx.stroke()
   ctx.restore()
 }
 

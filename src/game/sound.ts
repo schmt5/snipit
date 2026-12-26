@@ -88,11 +88,25 @@ export function playEvent(audio: Audio, out: AudioNode, event: GameEvent, at: nu
   } else if (event === 'thud') {
     thump(audio, out, at, 0.35, 0.2, 95, 42)
     burst(audio, out, at, 0.5, 0.14, filter(audio, 'lowpass', 380))
-  } else if (event === 'escape') {
-    // Rascheln im Gebüsch
-    for (const [delay, peak] of [[0, 0.25], [0.13, 0.35], [0.3, 0.22], [0.52, 0.16]]) {
-      burst(audio, out, at + delay, peak, 0.2, filter(audio, 'bandpass', 3200, 0.8))
-    }
+  } else if (event === 'enemyShot') {
+    // Weiter weg: dumpfer und leiser als das eigene Gewehr
+    burst(audio, out, at, 0.22, 0.06, filter(audio, 'bandpass', 1600, 0.6))
+    burst(audio, out, at, 0.32, 0.4, filter(audio, 'lowpass', 1100))
+    burst(audio, out, at + 0.24, 0.14, 0.8, filter(audio, 'lowpass', 520))
+  } else if (event === 'whizz') {
+    // Die Kugel pfeift vorbei
+    const tone = filter(audio, 'bandpass', 4200, 5)
+    tone.frequency.setValueAtTime(4200, at)
+    tone.frequency.exponentialRampToValueAtTime(1300, at + 0.2)
+    burst(audio, out, at + 0.02, 0.9, 0.22, tone)
+  } else if (event === 'cover') {
+    // Einschlag im Sandsack direkt vor einem
+    thump(audio, out, at + 0.03, 0.4, 0.14, 120, 55)
+    burst(audio, out, at + 0.03, 0.7, 0.2, filter(audio, 'lowpass', 900))
+  } else if (event === 'hurt') {
+    thump(audio, out, at + 0.02, 0.8, 0.3, 150, 40)
+    burst(audio, out, at + 0.02, 0.5, 0.12, filter(audio, 'lowpass', 1400))
+    playBreath(audio, out, at + 0.12, 620, 0.7, 0.4)
   } else if (event === 'inhale') {
     playBreath(audio, out, at, 1500, 0.3, 0.45)
   } else if (event === 'exhale') {

@@ -10,8 +10,10 @@ import {
   type Swap,
   type Zone,
 } from './falls.ts'
-import { GAIT_CYCLE, GAIT_SPEED, gaitAngles, type FlightGait, type Gait } from './gait.ts'
+import { GAIT_CYCLE, GAIT_SPEED, gaitAngles, type DashGait, type Gait } from './gait.ts'
+import { createGuard, guardAngles, isUp, raisedOf, updateGuard, type Guard } from './guard.ts'
 import { nextStroll, turnOf, walkOf, type Stroll } from './stroll.ts'
+import type { Drop } from './blood.ts'
 import { groundAt, type Point, type Spot } from './terrain.ts'
 
 /** Einschuss am Körper. Wandert bei jeder Bewegung mit. */
@@ -47,9 +49,9 @@ export interface Hit {
   age: number
 }
 
-/** Flucht ins nächste Gebüsch, verletzt oder erschrocken. */
-export interface Flight {
-  gait: FlightGait
+/** Lauf zur eigenen Deckung. */
+export interface Dash {
+  gait: DashGait
   swap: Swap
   /** Haltung, aus der die Person losläuft. */
   from: Angles
@@ -69,17 +71,25 @@ export interface Person {
   /** Bein, auf dem die verletzte Person kniet, `null` solange sie steht. */
   kneeling: number | null
   wounds: Wound[]
+  /** Blut, das fliegt oder am Boden liegt. */
+  drops: Drop[]
   /** Schaden aus allen Treffern zusammen, höchstens `MAX_DAMAGE`. */
   damage: number
   hit: Hit | null
-  flight: Flight | null
-  /** Ruhiges Umhergehen, `null` sobald sie etwas bemerkt hat. */
+  /** Ruhiges Umhergehen, `null` sobald sie einen Schuss gehört hat. */
   stroll: Stroll | null
+  dash: Dash | null
+  /** Kampf aus der Deckung, sobald sie dort angekommen ist. */
+  guard: Guard | null
+  /** Gewehr, das ihr beim tödlichen Treffer aus den Händen gefallen ist. */
+  lostGun: Gun | null
+  /** Zeitpunkt des letzten eigenen Schusses. */
+  firedAt: number
 }
 
 const opposite = (direction: 1 | -1) => (direction === 1 ? -1 : 1)
 
-/** Richtung vom Platz zum Gebüsch. */
+/** Richtung vom Platz zur Deckung. */
 const towardsCover = ({ x, coverX }: Spot) => (coverX > x ? 1 : -1)
 
 export const createPerson = (spot: Spot, direction: 1 | -1, random: () => number): Person => ({
@@ -90,9 +100,13 @@ export const createPerson = (spot: Spot, direction: 1 | -1, random: () => number
   restSince: -Infinity,
   kneeling: null,
   wounds: [],
+  drops: [],
   damage: 0,
   hit: null,
-  flight: null,
+  dash: null,
+  guard: null,
+  lostGun: null,
+  firedAt: -Infinity,
   stroll: nextStroll(0, direction * towardsCover(spot), random),
 })
 
@@ -150,11 +164,12 @@ function restingAngles({ rest, restSince, wounds }: Person, time: number): Angle
 const phaseAfter = (moved: number, gait: Gait) => (moved / GAIT_CYCLE[gait]) * 2 * Math.PI
 
 const anglesOf = (person: Person, time: number): Angles => {
-  const { hit, flight, stroll } = person
+  const { hit, dash, guard, stroll } = person
   if (hit) return reactionAngles(hit.reaction, hit.swap, hit.start, hit.age)
-  if (flight && flight.age >= 0) {
-    const gait = swapAngles(gaitAngles(flight.gait, flight.phase), flight.swap)
-    return mixAngles(flight.from, gait, smooth(Math.min(1, flight.age / RISE_SECONDS[flight.gait])))
+  if (guard) return guardAngles(guard)
+  if (dash && dash.age >= 0) {
+    const gait = swapAngles(gaitAngles(dash.gait, dash.phase), dash.swap)
+    return mixAngles(dash.from, gait, smooth(Math.min(1, dash.age / RISE_SECONDS[dash.gait])))
   }
   const resting = restingAngles(person, time)
   if (!stroll) return resting
@@ -276,13 +291,14 @@ function reactionTo(zone: Zone, low: boolean, lethal: boolean): Reaction {
 /** Trifft der Schuss, beginnt die Reaktion darauf. */
 export function shootPerson(person: Person, time: number, point: Point): Hit | null {
   if (person.hit?.lethal) return null
-  const place = placeOf(poseOf(person, time), person.spot.height, point)
+  const pose = poseOf(person, time)
+  const place = placeOf(pose, person.spot.height, point)
   if (!place) return null
   const { zone, ...where } = place
   const { kneeling } = person
   const start = anglesOf(person, time)
-  // Dreht sie sich in der Pause gerade um, fällt sie zur näheren Seite. Umgedreht und gespiegelt sieht gleich aus
-  if (person.stroll && start.turn < 0) {
+  // Dreht sie sich gerade um, fällt sie zur näheren Seite. Umgedreht und gespiegelt sieht gleich aus
+  if (start.turn < 0) {
     start.turn = -start.turn
     person.direction = opposite(person.direction)
   }
@@ -290,6 +306,8 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
   const damage = { before: person.damage, after: Math.min(MAX_DAMAGE, person.damage + DAMAGE[zone]) }
   person.damage = damage.after
   const lethal = damage.after === MAX_DAMAGE
+  const gun = gunOf(person, pose)
+  if (lethal && gun.hold !== 'back') person.lostGun = gun
   const hit: Hit = {
     zone,
     lethal,
@@ -310,51 +328,55 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
   return hit
 }
 
-/** So lange zögert die Person, bevor sie flieht. */
-const HESITATE_SECONDS: Record<FlightGait, number> = { sprint: 0.25, run: 0.15, stagger: 0.35, limp: 0.9 }
+/** So lange sammelt sich die Person nach einem Treffer, bevor sie weiterläuft. */
+const HESITATE_SECONDS: Record<DashGait, number> = { sprint: 0.25, run: 0.15, stagger: 0.35, limp: 0.9 }
+/** So lange horcht sie nach dem ersten Schuss, bevor sie losläuft. Nicht alle reagieren gleich schnell. */
+const LISTEN_SECONDS = { min: 0.2, max: 0.7 }
 /** So lange dauert der Übergang vom Stand oder von der Verletzung in den Gang. */
-const RISE_SECONDS: Record<FlightGait, number> = { sprint: 0.35, run: 0.5, stagger: 0.7, limp: 0.9 }
+const RISE_SECONDS: Record<DashGait, number> = { sprint: 0.35, run: 0.5, stagger: 0.7, limp: 0.9 }
 
-/** Nach einer Verletzung bleibt die Person kurz in der letzten Haltung und flieht dann. */
-export function settle(person: Person, time: number): void {
+const isHurt = ({ wounds }: Person) => wounds.length > 0
+
+/** Nach einer Verletzung kämpft die Person weiter: Sie schleppt sich zur Deckung oder duckt sich dort. */
+export function settle(person: Person, time: number, random: () => number): void {
   if (!person.hit) return
   const { reaction, swap, start } = person.hit
+  person.rest = reactionAngles(reaction, swap, start, reactionTime(reaction))
+  person.restSince = time
+  person.hit = null
+  if (person.guard) {
+    person.kneeling = null
+    person.guard = createGuard(person.rest, false, true, random)
+    return
+  }
   // Auch frühere Verletzungen zählen: Mit verletztem Bein humpelt sie, egal was danach getroffen wird
   const leg = person.wounds.findLast(({ part }) => part === 'legs')
   const isBodyHurt = person.wounds.some(({ part }) => part === 'torso')
   const gait = leg ? 'limp' : isBodyHurt ? 'stagger' : 'run'
-  person.rest = reactionAngles(reaction, swap, start, reactionTime(reaction))
-  person.restSince = time
-  person.hit = null
   person.stroll = null
-  person.flight = { gait, swap: { arms: swap.arms, legs: leg?.side === 0 }, from: person.rest, age: -HESITATE_SECONDS[gait], phase: 0 }
+  person.dash = { gait, swap: { arms: swap.arms, legs: leg?.side === 0 }, from: person.rest, age: -HESITATE_SECONDS[gait], phase: 0 }
 }
 
-/** So nah am Körper erschreckt ein Einschlag, in Körpergrössen. */
-const SCARE_DISTANCE = 1.2
-
-/** Ein Schuss knapp daneben erschreckt die Person, und sie rennt davon. */
-export function scare(person: Person, time: number, point: Point): void {
-  if (person.hit || person.flight) return
-  const { head, hip } = poseOf(person, time)
-  const feet = { x: hip.x, y: groundAt(person.spot, hip.x) }
-  if (nearest(point, head, feet).distance > SCARE_DISTANCE * person.spot.height) return
+/** Beim ersten Schuss horcht die Person auf und rennt danach in Deckung. */
+export function alarm(person: Person, time: number, random: () => number): void {
+  if (!person.stroll || person.hit) return
   // Sie erstarrt mitten in der Bewegung
   person.rest = anglesOf(person, time)
   person.restSince = time
   person.stroll = null
-  person.flight = {
+  person.dash = {
     gait: 'sprint',
     swap: { arms: false, legs: false },
     from: person.rest,
-    age: -HESITATE_SECONDS.sprint,
+    age: -(LISTEN_SECONDS.min + random() * (LISTEN_SECONDS.max - LISTEN_SECONDS.min)),
     phase: 0,
   }
 }
 
-/** Lebt und weiss, dass jemand schiesst. */
-export const isAlarmed = ({ hit, wounds, flight }: Person) =>
-  !hit?.lethal && (wounds.length > 0 || flight !== null)
+export const isAlive = ({ hit }: Person) => !hit?.lethal
+
+/** Steht sie gerade hinter der Deckung auf oder zielt? */
+export const isShooting = ({ hit, guard }: Person) => hit === null && guard !== null && isUp(guard)
 
 /** Lässt die Person umhergehen, solange sie nichts bemerkt hat. */
 export function wander(person: Person, seconds: number, random: () => number): void {
@@ -371,38 +393,94 @@ export function wander(person: Person, seconds: number, random: () => number): v
   if (arrived) person.stroll = nextStroll(to, person.direction * cover, random)
 }
 
-/** Lässt die Person fliehen und meldet, ob sie das Gebüsch erreicht hat. */
-export function flee(person: Person, time: number, seconds: number): boolean {
-  const { flight, spot } = person
-  if (!flight || person.hit) return false
-  const before = flight.age
+/** Lässt die Person zur Deckung laufen. Dort duckt sie sich. */
+export function dashToCover(person: Person, time: number, seconds: number, random: () => number): void {
+  const { dash, spot } = person
+  if (!dash || person.hit) return
+  const before = dash.age
   if (before < 0 && before + seconds >= 0) {
-    flight.from = restingAngles(person, time)
+    dash.from = restingAngles(person, time)
     const direction = spot.coverX > person.x ? 1 : -1
     // Umgedreht und gespiegelt sieht gleich aus, von dort aus dreht sie sich um
-    if (direction !== person.direction) flight.from = { ...flight.from, turn: -flight.from.turn }
+    if (direction !== person.direction) dash.from = { ...dash.from, turn: -dash.from.turn }
     person.direction = direction
     person.kneeling = null
   }
-  flight.age += seconds
-  if (flight.age < 0) return false
+  dash.age += seconds
+  if (dash.age < 0) return
 
   const moved = speedOf(person) * seconds
   person.x += moved * person.direction
-  flight.phase += phaseAfter(moved / spot.height, flight.gait)
-  return (spot.coverX - person.x) * person.direction <= 0
+  dash.phase += phaseAfter(moved / spot.height, dash.gait)
+  if ((spot.coverX - person.x) * person.direction > 0) return
+  const from = anglesOf(person, time)
+  person.x = spot.coverX
+  person.dash = null
+  person.guard = createGuard(from, true, isHurt(person), random)
+}
+
+/** Lässt die Person aus der Deckung kämpfen und meldet, ob sie gerade schiesst. */
+export function fight(person: Person, time: number, seconds: number, mayRise: boolean, random: () => number): boolean {
+  if (!person.guard || person.hit) return false
+  const { fired, done } = updateGuard(person.guard, seconds, mayRise)
+  if (fired) person.firedAt = time
+  if (done) person.guard = createGuard(guardAngles(person.guard), false, isHurt(person), random)
+  return fired
 }
 
 /** Aktuelles Tempo in Einheiten der Szene pro Sekunde. Beim Aufstehen kommt sie erst in Fahrt. */
-export function speedOf({ flight, stroll, spot }: Person): number {
+export function speedOf({ dash, stroll, spot }: Person): number {
   if (stroll) return walkOf(stroll).speed * spot.height
-  if (!flight || flight.age < 0) return 0
-  const rise = Math.min(1, flight.age / RISE_SECONDS[flight.gait])
-  return GAIT_SPEED[flight.gait] * spot.height * rise * rise
+  if (!dash || dash.age < 0) return 0
+  const rise = Math.min(1, dash.age / RISE_SECONDS[dash.gait])
+  return GAIT_SPEED[dash.gait] * spot.height * rise * rise
 }
 
-/** Trifft es sie im Gehen oder Laufen, stolpert sie noch ein Stück weiter. */
+/** Trifft es sie im Laufen, stolpert sie noch ein Stück weiter, aber nie an der Deckung vorbei. */
 export function stumble(person: Person, seconds: number): void {
   if (!person.hit) return
-  person.x += speedOf(person) * person.direction * Math.exp(-person.hit.age / 0.16) * seconds
+  const moved = speedOf(person) * Math.exp(-person.hit.age / 0.16) * seconds
+  const left = Math.max(0, (person.spot.coverX - person.x) * person.direction)
+  person.x += Math.min(moved, left) * person.direction
+}
+
+/** Gewehr der Person als Strecke vom Kolben zur Mündung. */
+export interface Gun {
+  /** Auf dem Rücken, in den Händen oder im Anschlag, auf den Betrachter gerichtet. */
+  hold: 'back' | 'hands' | 'shoulder'
+  butt: Point
+  muzzle: Point
+}
+
+/** Wo das Gewehr in dieser Haltung ist. */
+export function gunOf(person: Person, pose: Pose): Gun {
+  const h = person.spot.height
+  const { facing, neck, hip } = pose
+  const { dash, guard } = person
+  const inHands = guard !== null || (dash?.gait === 'sprint' && dash.age >= 0)
+  if (!inHands) {
+    return {
+      hold: 'back',
+      butt: { x: hip.x - facing * 0.03 * h, y: hip.y + 0.06 * h },
+      muzzle: { x: neck.x - facing * 0.17 * h, y: neck.y - 0.27 * h },
+    }
+  }
+  const grip = between(pose.arms[1][2], pose.arms[0][2], 0.35)
+  const low = {
+    butt: { x: grip.x - facing * 0.17 * h, y: grip.y + 0.15 * h },
+    muzzle: { x: grip.x + facing * 0.28 * h, y: grip.y - 0.27 * h },
+  }
+  const raised = guard && !person.hit ? raisedOf(guard) : 0
+  // Auf den Betrachter gerichtet: Man blickt in die Mündung, der Schaft liegt dahinter
+  const shoulder = pose.arms[1][0]
+  const x = shoulder.x + facing * 0.02 * h
+  const high = {
+    butt: { x, y: shoulder.y - 0.045 * h },
+    muzzle: { x, y: shoulder.y - 0.095 * h },
+  }
+  return {
+    hold: raised > 0.6 ? 'shoulder' : 'hands',
+    butt: between(low.butt, high.butt, raised),
+    muzzle: between(low.muzzle, high.muzzle, raised),
+  }
 }

@@ -1,17 +1,19 @@
 import { createRandom } from '../random.ts'
 import { distanceOf, flightSeconds, landingDistance } from './ballistics.ts'
-import { surfaceAt } from './scenery.ts'
-import { depthOf, groundAt, isCovered, SPOTS, WORLD, type Point, type Surface } from './terrain.ts'
+import { isCovered, surfaceAt } from './scenery.ts'
+import { depthOf, groundAt, SPOTS, WORLD, type Point, type Surface } from './terrain.ts'
 import { createView, toScene, updateView, type View } from './view.ts'
-import { createDrops, drip, type Drop } from './blood.ts'
+import { createDrops, drip } from './blood.ts'
 import { createBreath, updateBreath, type Breath, type BreathEvent } from './breath.ts'
 import { reactionTime, thudTime } from './falls.ts'
 import {
+  alarm,
   createPerson,
-  flee,
-  isAlarmed,
+  dashToCover,
+  fight,
+  isAlive,
+  isShooting,
   poseOf,
-  scare,
   settle,
   shootPerson,
   stumble,
@@ -33,24 +35,29 @@ export const HIP_SPREAD = 34
 export const RELOAD_SECONDS = 2
 /** So lange bleibt die Nahaufnahme nach dem Sturz, danach geht es zurück ans Gewehr. */
 const CLOSEUP_REST = 0.6
-/** Nach einer Verletzung geht es schneller zurück, damit man nachsetzen kann. */
+/** Nach einer Verletzung kämpft der Gegner so lange nach der Reaktion weiter. */
 const WOUND_REST = 0.25
 /** Abstand der Tropfen aus einer Wunde, in Sekunden. */
 const DRIP_SECONDS = 0.9
-const MAX_DROPS = 160
-/** Etwas später steht die nächste Person an einem anderen Platz. */
-const NEXT_PERSON_REST = 1.5
-/** So lange steht «Entkommen» im Bild. */
-export const ESCAPE_SECONDS = 2.2
+/** So viele Tropfen bleiben je Gegner höchstens liegen. */
+const MAX_DROPS = 90
 /** Kamerafahrt zur Nahaufnahme und zurück, in echten Sekunden. */
 const CLOSEUP_SECONDS = 0.4
 const IMPACT_SECONDS = 1.1
 
-/** So stark steigt die Aufmerksamkeit pro Sekunde, solange eine alarmierte Person lebt. */
-export const ATTENTION_PER_SECOND = 0.03
-/** Wer das Gebüsch erreicht, holt Hilfe: In dieser Zeit füllt sich der ganze Balken. */
-export const ALARM_SECONDS = 0.8
-/** So lange nach der Entdeckung startet der Abzug noch keine neue Runde. */
+/** So viele Treffer erträgt man in einem Gefecht. Es kommt nichts zurück. */
+export const MAX_HEALTH = 5
+/** So lange dauert es, bis man sich geduckt hat oder wieder steht. */
+const DUCK_SECONDS = 0.22
+/** So viele Gegner zielen höchstens gleichzeitig. */
+export const MAX_SHOOTERS = 3
+/** Wie oft ein Gegner trifft, der in Ruhe auf einen ungeschützten Spieler zielt. */
+const ACCURACY = 0.6
+/** Verletzte treffen so viel seltener. */
+const HURT_ACCURACY = 0.55
+/** Wer erst gerade aufgetaucht ist, wird seltener getroffen. Nach dieser Zeit gilt die volle Quote. */
+const SPOTTED_SECONDS = 1
+/** So lange nach dem Ende startet der Abzug noch kein neues Gefecht. */
 export const RESTART_SECONDS = 1
 
 export interface Impact extends Point {
@@ -65,28 +72,29 @@ export interface Bullet {
   /** Distanz bis zur Landschaft dahinter. */
   ground: number
   age: number
-  /** Ist sie schon an der Person vorbei? */
-  passed: boolean
 }
 
 export interface Game {
   random: () => number
   time: number
-  person: Person
-  /** Sekunden, seit die Person im Gebüsch verschwunden ist, sonst `null`. */
-  escapedFor: number | null
-  /** Von 0 (unbemerkt) bis 1 (entdeckt, die Runde ist vorbei). */
-  attention: number
-  /** Tödlich getroffene Personen in dieser Runde. */
-  kills: number
-  /** Sekunden seit der Entdeckung, sonst `null`. */
-  discoveredFor: number | null
+  /** Alle Gegner dieses Gefechts, auch die toten. */
+  soldiers: Person[]
+  /** Verbleibende Treffer, die man noch erträgt. */
+  health: number
+  /** Sekunden seit dem letzten Treffer, den man eingesteckt hat. */
+  sinceHurt: number
+  /** Ausgang des Gefechts, `null` solange es läuft. */
+  result: { won: boolean; age: number } | null
   /** Punkt auf dem Bildschirm, auf den der Lauf zeigt. */
   pointer: Point
   view: View
   aiming: boolean
   /** Gewehr an der Hüfte (0) bis im Anschlag (1). */
   raise: number
+  /** Aufrecht (0) bis ganz in Deckung (1). */
+  duck: number
+  /** Sekunden, seit man aus der Deckung ist. */
+  exposed: number
   breath: Breath
   /** Geglättetes Tempo von `pointer` pro Sekunde. */
   drift: Point
@@ -95,9 +103,9 @@ export interface Game {
   kickSide: number
   bullet: Bullet | null
   impacts: Impact[]
-  drops: Drop[]
-  /** Fortschritt der Nahaufnahme nach einem Treffer von 0 bis 1. */
+  /** Fortschritt der Nahaufnahme nach einem tödlichen Treffer von 0 bis 1. */
   closeup: number
+  closeupOf: Person | null
   closeupSkipped: boolean
 }
 
@@ -106,36 +114,58 @@ export interface Input {
   pointer: Point
   fire: boolean
   toggleAim: boolean
+  /** In Deckung, solange die Taste gedrückt ist. */
+  duck?: boolean
   /** Nur für die Maus: Wer mit dem Handy oder der Attrappe zielt, hält den eigenen Atem an. */
   holdBreath?: boolean
 }
 
-export type GameEvent = 'shot' | 'hit' | 'thud' | 'escape' | Surface | BreathEvent
+export type GameEvent =
+  | 'shot'
+  | 'hit'
+  | 'thud'
+  /** Schuss eines Gegners und was er bewirkt: vorbei, in die eigene Deckung oder getroffen. */
+  | 'enemyShot'
+  | 'whizz'
+  | 'cover'
+  | 'hurt'
+  | Surface
+  | BreathEvent
+
+const createSoldiers = (random: () => number) =>
+  SPOTS.map((spot) => createPerson(spot, random() < 0.5 ? 1 : -1, random))
 
 export function createGame(seed: number): Game {
   const random = createRandom(seed)
   return {
     random,
     time: 0,
-    person: createPerson(SPOTS[1], 1, random),
-    escapedFor: null,
-    attention: 0,
-    kills: 0,
-    discoveredFor: null,
+    soldiers: createSoldiers(random),
+    health: MAX_HEALTH,
+    sinceHurt: Infinity,
+    result: null,
     pointer: { x: WORLD.width / 2, y: WORLD.height / 2 },
     view: createView(),
     aiming: false,
     raise: 0,
+    duck: 0,
+    exposed: 0,
     breath: createBreath(),
     drift: { x: 0, y: 0 },
     sinceShot: Infinity,
     kickSide: 0,
     bullet: null,
     impacts: [],
-    drops: [],
     closeup: 0,
+    closeupOf: null,
     closeupSkipped: false,
   }
+}
+
+/** Neues Gefecht. Lauf und Blick bleiben, wo sie sind. */
+function restart(game: Game): void {
+  const { random, time, pointer, view, breath, drift } = game
+  Object.assign(game, createGame(0), { random, time, pointer, view, breath, drift, soldiers: createSoldiers(random) })
 }
 
 export const easeRaise = (t: number) => t * t * (3 - 2 * t)
@@ -151,20 +181,24 @@ export function recoil(game: Game): Point {
   return { x: strength * game.kickSide, y: -strength }
 }
 
-const inCloseup = ({ person: { hit }, closeupSkipped }: Game) =>
-  hit !== null && !closeupSkipped && hit.age < reactionTime(hit.reaction) + (hit.lethal ? CLOSEUP_REST : WOUND_REST)
+const inCloseup = ({ closeupOf, closeupSkipped }: Game) =>
+  closeupOf?.hit != null && !closeupSkipped && closeupOf.hit.age < reactionTime(closeupOf.hit.reaction) + CLOSEUP_REST
 
 /** Tempo der Spielzeit. Der Einschlag läuft in Zeitlupe, der Sturz etwas gebremst. */
 export function timeScale(game: Game): number {
   if (!inCloseup(game)) return 1
-  return game.person.hit!.age < 0.22 ? 0.22 : 0.75
+  return game.closeupOf!.hit!.age < 0.22 ? 0.22 : 0.75
 }
+
+/** Ab der Hälfte der Bewegung ist man geschützt. */
+export const isDucked = ({ duck }: Game) => duck >= 0.5
 
 /** Rechnet einen Zeittakt weiter und meldet, was dabei passiert ist. */
 export function step(game: Game, input: Input): GameEvent[] {
   const events: GameEvent[] = []
   game.time += STEP
   game.sinceShot += STEP
+  game.sinceHurt += STEP
 
   const follow = STEP / 0.08
   game.drift.x += ((input.pointer.x - game.pointer.x) / STEP - game.drift.x) * follow
@@ -172,13 +206,16 @@ export function step(game: Game, input: Input): GameEvent[] {
   game.pointer = input.pointer
   const aim = toScene(game.view, game.pointer)
 
+  updateDuck(game, input.duck ?? false)
   if (input.toggleAim) game.aiming = !game.aiming
   const change = STEP / RAISE_SECONDS
-  game.raise = game.aiming ? Math.min(1, game.raise + change) : Math.max(0, game.raise - change)
+  // Wer schon in Deckung auf «Zielen» drückt, kommt im Anschlag hoch
+  const raising = game.aiming && !isDucked(game)
+  game.raise = raising ? Math.min(1, game.raise + change) : Math.max(0, game.raise - change)
   updateView(game.view, AIM_ZOOM ** easeRaise(game.raise), game.pointer, STEP)
 
   const isLoaded = game.sinceShot >= RELOAD_SECONDS
-  const lookingAlong = game.aiming && game.raise === 1 && isLoaded && game.closeup === 0
+  const lookingAlong = raising && game.raise === 1 && isLoaded && game.closeup === 0
   events.push(...updateBreath(game.breath, input.holdBreath ?? false, lookingAlong, STEP))
 
   // Der Abzug überspringt die Nahaufnahme, sobald sie ganz zu sehen ist
@@ -188,24 +225,38 @@ export function step(game: Game, input: Input): GameEvent[] {
     ? Math.min(1, game.closeup + glide)
     : Math.max(0, game.closeup - glide)
 
-  const ready = isLoaded && game.closeup === 0 && !game.person.hit?.lethal
-  if (game.discoveredFor !== null) {
-    game.discoveredFor += STEP
-    if (input.fire && game.closeup === 0 && game.discoveredFor >= RESTART_SECONDS) startRound(game)
-  } else if (input.fire && ready) {
+  if (game.result) {
+    if (game.closeup === 0) game.result.age += STEP
+    if (input.fire && game.result.age >= RESTART_SECONDS) restart(game)
+  } else if (input.fire && isLoaded && game.closeup === 0 && game.duck < 0.2) {
     game.sinceShot = 0
     game.kickSide = (game.random() - 0.5) * 0.6
     const target = scatter(game, aim)
-    game.bullet = { aim: target, ground: landingDistance(target), age: 0, passed: false }
+    game.bullet = { aim: target, ground: landingDistance(target), age: 0 }
     events.push('shot')
+    // Den ersten Schuss hört das ganze Lager
+    for (const soldier of game.soldiers) alarm(soldier, game.time, game.random)
   }
 
-  events.push(...updatePerson(game))
+  // Während der Nahaufnahme steht das Gefecht still, sonst träfe es einen, ohne dass man etwas sieht
+  const paused = inCloseup(game) || game.closeup > 0
+  for (const soldier of game.soldiers) {
+    if (!paused || soldier === game.closeupOf) events.push(...updateSoldier(game, soldier))
+  }
   if (game.bullet) events.push(...fly(game, game.bullet))
-  updateAttention(game)
+  if (!game.result && game.soldiers.every((soldier) => !isAlive(soldier))) game.result = { won: true, age: 0 }
+
   for (const impact of game.impacts) impact.age += STEP / IMPACT_SECONDS
   game.impacts = game.impacts.filter((impact) => impact.age < 1)
   return events
+}
+
+function updateDuck(game: Game, pressed: boolean): void {
+  // Wer sich duckt, setzt das Gewehr ab
+  if (pressed && game.duck === 0) game.aiming = false
+  const change = STEP / DUCK_SECONDS
+  game.duck = pressed ? Math.min(1, game.duck + change) : Math.max(0, game.duck - change)
+  game.exposed = isDucked(game) ? 0 : game.exposed + STEP
 }
 
 /** Nur im Anschlag trifft der Schuss genau dort, wo das Korn hinzeigt. */
@@ -215,105 +266,77 @@ function scatter(game: Game, { x, y }: Point): Point {
   return { x: x + Math.cos(angle) * reach, y: y + Math.sin(angle) * reach }
 }
 
-/** Die Kugel kommt zuerst an der Person vorbei und trifft sonst dahinter auf die Landschaft. */
+/** Die Kugel trifft den vordersten Gegner auf ihrem Weg, sonst eine Deckung oder die Landschaft dahinter. */
 function fly(game: Game, bullet: Bullet): GameEvent[] {
+  const before = bullet.age
   bullet.age += STEP
-  const { ground } = bullet
-  const person = distanceOf(game.person.spot.height)
-  if (!bullet.passed && bullet.age >= flightSeconds(Math.min(person, ground))) {
-    bullet.passed = true
-    if (hitPerson(game, bullet.aim)) {
-      game.bullet = null
-      return ['hit']
-    }
+  for (const soldier of game.soldiers.toSorted((a, b) => depthOf(b.spot) - depthOf(a.spot))) {
+    const at = flightSeconds(Math.min(distanceOf(soldier.spot.height), bullet.ground))
+    if (before >= at || bullet.age < at || !hitSoldier(game, soldier, bullet.aim)) continue
+    game.bullet = null
+    return ['hit']
   }
-  if (bullet.age < flightSeconds(ground)) return []
+  if (bullet.age < flightSeconds(bullet.ground)) return []
   game.bullet = null
-  return [land(game, bullet.aim)]
+  const surface = surfaceAt(bullet.aim)
+  if (surface !== 'sky') game.impacts.push({ ...bullet.aim, surface, age: 0 })
+  return [surface]
 }
 
-function hitPerson(game: Game, point: Point): boolean {
-  const { person } = game
-  if (isCovered(point, depthOf(person.spot)) || game.escapedFor !== null) return false
-  const hit = shootPerson(person, game.time, point)
+function hitSoldier(game: Game, soldier: Person, point: Point): boolean {
+  const { spot, x } = soldier
+  if (isCovered(point, depthOf(spot))) return false
+  const hit = shootPerson(soldier, game.time, point)
   if (!hit) return false
-  const { height } = person.spot
-  const y = groundAt(person.spot, person.x)
-  const { direction } = person
-  game.drops.push(...createDrops(hit.zone, point, y, height, direction, game.time, game.random))
-  game.closeupSkipped = false
-  if (hit.lethal && game.discoveredFor === null) game.kills++
+  soldier.drops.push(
+    ...createDrops(hit.zone, point, groundAt(spot, x), spot.height, soldier.direction, game.time, game.random),
+  )
+  // Verletzte kämpfen weiter, darum gibt es die Nahaufnahme nur bei einem tödlichen Treffer
+  if (hit.lethal) {
+    game.closeupOf = soldier
+    game.closeupSkipped = false
+  }
   return true
 }
 
-function land(game: Game, point: Point): Surface {
-  if (game.escapedFor === null) scare(game.person, game.time, point)
-  const surface = isCovered(point) ? 'grass' : surfaceAt(point)
-  if (surface !== 'sky') game.impacts.push({ ...point, surface, age: 0 })
-  return surface
-}
-
-/** Je länger eine alarmierte Person lebt, desto mehr Aufmerksamkeit erregt sie. Entkommt sie, ist die Runde verloren. */
-function updateAttention(game: Game): void {
-  if (game.discoveredFor !== null) return
-  if (game.escapedFor !== null) game.attention += STEP / ALARM_SECONDS
-  else if (isAlarmed(game.person)) game.attention += ATTENTION_PER_SECOND * STEP
-  if (game.attention < 1) return
-  game.attention = 1
-  game.discoveredFor = 0
-}
-
-function startRound(game: Game): void {
-  game.attention = 0
-  game.kills = 0
-  game.discoveredFor = null
-  game.bullet = null
-  nextPerson(game)
-}
-
-/** Lässt Umhergehen, Reaktion, Flucht und Wechsel der Person ablaufen. */
-function updatePerson(game: Game): GameEvent[] {
-  const { person, time } = game
-  const { hit } = person
-
-  if (game.escapedFor !== null) {
-    game.escapedFor += STEP
-    return []
-  }
-  if (!hit?.lethal) bleed(game)
+/** Lässt Umhergehen, Reaktion, Lauf zur Deckung und Kampf eines Gegners ablaufen. */
+function updateSoldier(game: Game, soldier: Person): GameEvent[] {
+  const { time, random } = game
+  const { hit } = soldier
+  if (isAlive(soldier)) bleed(soldier, time)
   if (!hit) {
-    wander(person, STEP, game.random)
-    if (!flee(person, time, STEP)) return []
-    game.escapedFor = 0
-    return ['escape']
+    wander(soldier, STEP, random)
+    dashToCover(soldier, time, STEP, random)
+    const mayRise = !game.result && game.soldiers.filter(isShooting).length < MAX_SHOOTERS
+    return fight(soldier, time, STEP, mayRise, random) && !game.result ? shootAtPlayer(game, soldier) : []
   }
 
   const before = hit.age
   hit.age += STEP
-  stumble(person, STEP)
-  const end = reactionTime(hit.reaction)
-  if (!hit.lethal && hit.age >= end + WOUND_REST) settle(person, time)
-  const done = hit.lethal && hit.age >= end + NEXT_PERSON_REST
-  if (done && game.discoveredFor === null) nextPerson(game)
+  stumble(soldier, STEP)
+  if (!hit.lethal && hit.age >= reactionTime(hit.reaction) + WOUND_REST) settle(soldier, time, random)
   const thud = thudTime(hit.reaction)
   return before < thud && hit.age >= thud ? ['thud'] : []
 }
 
-function nextPerson(game: Game): void {
-  const others = SPOTS.filter((spot) => spot !== game.person.spot)
-  const next = others[Math.floor(game.random() * others.length)]
-  game.person = createPerson(next, game.random() < 0.5 ? 1 : -1, game.random)
-  game.escapedFor = null
-  game.drops = []
+function shootAtPlayer(game: Game, soldier: Person): GameEvent[] {
+  if (isDucked(game)) return ['enemyShot', 'cover']
+  const spotted = Math.min(1, game.exposed / SPOTTED_SECONDS)
+  const chance = ACCURACY * spotted * (soldier.wounds.length > 0 ? HURT_ACCURACY : 1)
+  if (game.random() >= chance) return ['enemyShot', 'whizz']
+  game.health--
+  game.sinceHurt = 0
+  if (game.health === 0) game.result = { won: false, age: 0 }
+  return ['enemyShot', 'hurt']
 }
 
 /** Aus offenen Wunden tropft es in festen Abständen. */
-function bleed({ person, time, drops }: Game): void {
-  for (const wound of person.wounds) {
+function bleed(soldier: Person, time: number): void {
+  for (const wound of soldier.wounds) {
     const age = time - wound.at
     const due = Math.floor(age / DRIP_SECONDS) > Math.floor((age - STEP) / DRIP_SECONDS)
-    if (!due || drops.length >= MAX_DROPS) continue
-    const point = woundPoint(poseOf(person, time), wound)
-    drops.push(drip(point, groundAt(person.spot, point.x), person.spot.height, time))
+    if (!due || soldier.drops.length >= MAX_DROPS) continue
+    const point = woundPoint(poseOf(soldier, time), wound)
+    soldier.drops.push(drip(point, groundAt(soldier.spot, point.x), soldier.spot.height, time))
   }
 }

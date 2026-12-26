@@ -31,8 +31,10 @@ export function GamePage() {
             <dd>rechte Maustaste</dd>
             <dt>Schuss</dt>
             <dd>linke Maustaste, danach lädt das Gewehr nach</dd>
-            <dt>Beim Zielen Atem anhalten</dt>
+            <dt>In Deckung gehen</dt>
             <dd>Leertaste halten</dd>
+            <dt>Beim Zielen Atem anhalten</dt>
+            <dd>Umschalttaste halten</dd>
             <dt>Pause</dt>
             <dd>Esc</dd>
           </dl>

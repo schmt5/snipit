@@ -1,6 +1,5 @@
 import { INK, mix, type Pen } from './pen.ts'
 import { curve, type Point } from './shapes.ts'
-import type { Leaf } from './terrain.ts'
 
 type Random = () => number
 
@@ -17,6 +16,12 @@ export const SHRUB: Foliage = { dark: '#435a31', mid: '#5b763a', light: '#789044
 const NEEDLES: Foliage = { dark: '#33503a', mid: '#436546', light: '#587a4e', glow: '#6f8d57' }
 
 const BARK = '#7a5a3e'
+
+/** Rundliche Laubmasse. */
+interface Leaf extends Point {
+  rx: number
+  ry: number
+}
 
 /** Rundlicher Umriss mit Blattrand. */
 function clump({ x, y, rx, ry }: Leaf, random: Random): Point[] {

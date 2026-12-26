@@ -39,6 +39,8 @@ export class PhoneAim implements AimSource {
   private shot: Direction | null = null
   private fire = false
   private toggleAim = false
+  /** Ob die Taste für die Deckung auf dem Handy gedrückt ist. */
+  duck = false
 
   constructor(settings = DEFAULT_SETTINGS) {
     this.settings = settings
@@ -59,6 +61,9 @@ export class PhoneAim implements AimSource {
       case 'fire':
         this.fire = true
         this.shot = message.direction
+        break
+      case 'duck':
+        this.duck = message.down
         break
       case 'raise':
         this.pressAim()
@@ -98,7 +103,7 @@ export class PhoneAim implements AimSource {
       pointer.x = this.hand.x + shot.x - pointed.x
       pointer.y = this.hand.y + shot.y - pointed.y
     }
-    const input = { pointer: toAimArea(pointer), fire: this.fire, toggleAim: this.toggleAim }
+    const input = { pointer: toAimArea(pointer), fire: this.fire, toggleAim: this.toggleAim, duck: this.duck }
     this.shot = null
     this.fire = false
     this.toggleAim = false

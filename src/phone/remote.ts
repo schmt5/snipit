@@ -90,6 +90,11 @@ export class Remote {
     sendToLaptop({ type: 'raise' })
   }
 
+  /** In Deckung, solange die Taste gedrückt ist. */
+  duck(down: boolean): void {
+    sendToLaptop({ type: 'duck', down })
+  }
+
   private startSensors(): void {
     const filter = new OrientationFilter()
     const gyroscope = new Gyroscope({ frequency: HERTZ })

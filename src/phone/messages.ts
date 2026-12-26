@@ -18,6 +18,8 @@ export type PhoneMessage =
   | { type: 'fire'; direction: Direction }
   /** Gewehr in den Anschlag nehmen oder absetzen. */
   | { type: 'raise' }
+  /** Taste für die Deckung gedrückt oder losgelassen. */
+  | { type: 'duck'; down: boolean }
 
 /** Name des Ereignisses auf der Verbindung des Entwicklungsservers. */
 export const PHONE_EVENT = 'vierpunkt:handy'

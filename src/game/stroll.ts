@@ -8,7 +8,7 @@ export interface Stroll {
   pause: number
   /** Zeitpunkte in der Pause, an denen sie sich umdreht. */
   turns: number[]
-  /** Von wo nach wo, in Doppelschritten vom Platz aus. Positiv liegt zum Gebüsch hin. */
+  /** Von wo nach wo, in Doppelschritten vom Platz aus. Positiv liegt zur Deckung hin. */
   from: number
   to: number
 }
@@ -19,7 +19,7 @@ export interface Stroll {
  */
 const PAUSE_SECONDS = { min: 4, max: 9 }
 /**
- * So weit geht sie vom Platz weg, in Doppelschritten. Zum Gebüsch hin nur wenig, damit die Flucht lang
+ * So weit geht sie vom Platz weg, in Doppelschritten. Zur Deckung hin nur wenig, damit der Lauf lang
  * genug bleibt. Auf diesem Weg steht an keinem Platz etwas vor ihr.
  */
 export const RANGE = { min: -3, max: 1 }
@@ -29,7 +29,7 @@ const TURN_SECONDS = 0.5
 /** So lange steht sie vor und nach dem Umdrehen mindestens still. */
 const LOOK_SECONDS = 1
 
-/** Nächste Pause und nächstes Ziel. `facing` ist 1, wenn sie gerade zum Gebüsch schaut, sonst -1. */
+/** Nächste Pause und nächstes Ziel. `facing` ist 1, wenn sie gerade zur Deckung schaut, sonst -1. */
 export function nextStroll(from: number, facing: number, random: () => number): Stroll {
   const stops = []
   for (let stop = RANGE.min; stop <= RANGE.max; stop++) if (stop !== from) stops.push(stop)

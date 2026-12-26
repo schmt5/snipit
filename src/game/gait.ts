@@ -1,13 +1,13 @@
 import type { Angles } from './falls.ts'
 
 /**
- * Gangart auf der Flucht: `sprint` unverletzt, `run` mit verletztem Arm, `stagger` nach einem Treffer in
+ * Gangart auf dem Weg zur Deckung: `sprint` unverletzt, `run` mit verletztem Arm, `stagger` nach einem Treffer in
  * Brust oder Bauch, `limp` mit verletztem Bein.
  * Wie bei den Reaktionen ist immer Arm oder Bein vorne verletzt.
  */
-export type FlightGait = 'sprint' | 'run' | 'stagger' | 'limp'
+export type DashGait = 'sprint' | 'run' | 'stagger' | 'limp'
 /** `walk` ist der ruhige Gang, solange die Person nichts bemerkt hat. */
-export type Gait = FlightGait | 'walk'
+export type Gait = DashGait | 'walk'
 
 /** Tempo in Körpergrössen pro Sekunde. */
 export const GAIT_SPEED: Record<Gait, number> = { sprint: 1.2, run: 0.85, stagger: 0.52, limp: 0.36, walk: 0.42 }
@@ -43,7 +43,7 @@ const GAITS: Record<Gait, (phase: number) => Angles> = {
       legB2,
     }
   },
-  // Erschrocken, aber unverletzt: grosse Schritte, die Arme schwingen gegengleich mit
+  // Unverletzt: grosse Schritte, beide Hände halten das Gewehr vor dem Körper
   sprint: (phase) => {
     const leg = (p: number) => {
       const thigh = 8 + 36 * Math.sin(p)
@@ -51,16 +51,16 @@ const GAITS: Record<Gait, (phase: number) => Angles> = {
     }
     const [legF1, legF2] = leg(phase)
     const [legB1, legB2] = leg(phase + Math.PI)
-    const swing = 44 * Math.sin(phase)
+    const swing = 6 * Math.sin(phase)
     return {
       x: 0,
       turn: 1,
       torso: 14 + 2 * Math.sin(phase * 2),
       head: -6,
-      armF1: -swing,
-      armF2: 78 - swing,
-      armB1: swing,
-      armB2: 78 + swing,
+      armF1: 26 - swing,
+      armF2: 98 - swing,
+      armB1: 4 - swing,
+      armB2: 88 - swing,
       legF1,
       legF2,
       legB1,

@@ -79,6 +79,17 @@ describe('PhoneAim ohne Farbpunkte', () => {
   })
 })
 
+describe('Ducken', () => {
+  it('gilt vom Drücken bis zum Loslassen der Taste', () => {
+    const aim = new PhoneAim()
+    expect(aim.read(0, 0).duck).toBe(false)
+    aim.receive({ type: 'duck', down: true })
+    expect([aim.read(0, 0).duck, aim.read(0, 0).duck]).toEqual([true, true])
+    aim.receive({ type: 'duck', down: false })
+    expect(aim.read(0, 0).duck).toBe(false)
+  })
+})
+
 /** Hält ein Handy vor den Laptop. Gyroskop mit 60 und Kamera mit 30 Messungen pro Sekunde. */
 class Hand {
   readonly aim: PhoneAim

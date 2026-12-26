@@ -53,9 +53,23 @@ function Controls(state: RemoteState) {
         muted
         playsInline
       />
-      <button type="button" onPointerDown={() => remote.toggleAim()}>
-        Zielen
-      </button>
+      <div className="left">
+        <button type="button" onPointerDown={() => remote.toggleAim()}>
+          Zielen
+        </button>
+        <button
+          type="button"
+          onPointerDown={(event) => {
+            // Der Daumen darf beim Halten von der Taste rutschen
+            event.currentTarget.setPointerCapture(event.pointerId)
+            remote.duck(true)
+          }}
+          onLostPointerCapture={() => remote.duck(false)}
+        >
+          Ducken
+          <small>gedrückt halten</small>
+        </button>
+      </div>
       <section>
         <div className="screen" aria-hidden="true">
           {BALL_IDS.map((id) => (

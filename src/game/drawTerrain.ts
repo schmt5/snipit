@@ -1,6 +1,6 @@
 import { AIM_ZOOM } from './game.ts'
 import type { Bounds, Prop, Shape } from './pen.ts'
-import { getScenery, type Glint } from './scenery.ts'
+import { getScenery, type Glint, type Screen } from './scenery.ts'
 import type { Point } from './shapes.ts'
 import { MARGIN, WORLD } from './terrain.ts'
 
@@ -94,7 +94,7 @@ const EVERYTHING: Bounds = { left: LEFT, right: RIGHT, top: -MARGIN, bottom: WOR
  * Zeichnet Gegenstände, die sich nicht bewegen. Die ganze Szene hat Zehntausende Formen, das wäre für jedes
  * Bild zu viel. Darum entsteht einmal eine Ebene, fein genug für die Vergrösserung beim Zielen.
  */
-function drawStill(ctx: Context, props: Prop[], bounds: Bounds, frame: Frame): void {
+export function drawStill(ctx: Context, props: Prop[], bounds: Bounds, frame: Frame): void {
   if (!overlaps(bounds, frame)) return
   const scale = (ctx.canvas.width / WORLD.width) * AIM_ZOOM
   let layer = layers.get(props[0])
@@ -118,9 +118,9 @@ function createLayer(props: Prop[], bounds: Bounds, scale: number): Layer {
   return { image, scale }
 }
 
-/** Landschaft hinter der Person, die in dieser Tiefe (`depth`) steht. */
-export function drawTerrain(ctx: Context, time: number, frame: Frame, depth: number): void {
-  const { props, screens, glints } = getScenery()
+/** Die ganze Landschaft ohne die Deckungen, vor und hinter denen Gegner stehen. */
+export function drawTerrain(ctx: Context, time: number, frame: Frame): void {
+  const { props, glints } = getScenery()
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.fillStyle = verticalGradient(ctx, 0, 300, ['#b3d0d6', '#d3dfd0', '#f5e7c6'])
@@ -134,26 +134,10 @@ export function drawTerrain(ctx: Context, time: number, frame: Frame, depth: num
     const { x, y, size } = palm
     if (overlaps({ left: x - size, right: x + size, top: y - size * 1.6, bottom: y + 5 }, frame)) drawPalm(ctx, palm, time)
   }
-  for (const screen of screens) if (screen.foot < depth) drawStill(ctx, [screen], screen.bounds, frame)
 }
 
-/** Was gleich weit vorne oder weiter vorne steht als die Person. `shaking` ist das Gebüsch, das gerade raschelt. */
-export function drawFront(ctx: Context, frame: Frame, depth: number, shaking: boolean, sway: number): void {
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-  for (const screen of getScenery().screens) {
-    if (screen.foot < depth) continue
-    if (!shaking || screen.foot !== depth) {
-      drawStill(ctx, [screen], screen.bounds, frame)
-      continue
-    }
-    // Unten bleibt das Gebüsch stehen, oben schwingt es
-    ctx.save()
-    ctx.transform(1, 0, sway, 1, -sway * screen.bounds.bottom, 0)
-    drawStill(ctx, [screen], screen.bounds, frame)
-    ctx.restore()
-  }
-}
+export const drawScreen = (ctx: Context, screen: Screen, frame: Frame): void =>
+  drawStill(ctx, [screen], screen.bounds, frame)
 
 /** Flache Quellwolken: rosa Bauch, helle Oberseite. */
 function drawClouds(ctx: Context, time: number): void {

@@ -1,15 +1,17 @@
 import { drawMarkers } from '../phone/drawMarkers.ts'
 import { drawStatus } from './drawStatus.ts'
 import { drawRifle } from './drawRifle.ts'
-import { drawFront, drawTerrain } from './drawTerrain.ts'
+import { drawParapet } from './drawParapet.ts'
+import { drawScreen, drawTerrain } from './drawTerrain.ts'
 import { drawPerson } from './drawPerson.ts'
 import type { Breath } from './breath.ts'
 import { smooth, type Zone } from './falls.ts'
-import { easeRaise, ESCAPE_SECONDS, HIP_SPREAD, recoil, RELOAD_SECONDS, type Game, type Impact } from './game.ts'
+import { getScenery } from './scenery.ts'
+import { easeRaise, HIP_SPREAD, recoil, RELOAD_SECONDS, type Game, type Impact } from './game.ts'
 import { rifleOf } from './rifle.ts'
 import { depthOf, groundAt, WORLD, type Surface } from './terrain.ts'
 import { toScene } from './view.ts'
-import { MAX_DAMAGE, poseOf, type Hit, type Pose } from './person.ts'
+import { isAlive, MAX_DAMAGE, poseOf, type Hit, type Person, type Pose } from './person.ts'
 
 type Context = CanvasRenderingContext2D
 
@@ -28,8 +30,7 @@ export function drawGame(ctx: Context, game: Game, { reducedMotion, markers }: D
   const scale = ctx.canvas.width / WORLD.width
   const closeup = easeRaise(game.closeup)
   const raise = easeRaise(game.raise)
-  const pose = poseOf(game.person, game.time)
-  const { focus, zoom } = cameraOf(game, pose, closeup)
+  const { focus, zoom } = cameraOf(game, closeup)
   const kick = reducedMotion ? { x: 0, y: 0 } : recoil(game)
   const frame = {
     left: focus.x + (kick.x - CENTER.x) / zoom,
@@ -37,40 +38,56 @@ export function drawGame(ctx: Context, game: Game, { reducedMotion, markers }: D
     top: focus.y + (kick.y - CENTER.y) / zoom,
     bottom: focus.y + (kick.y + CENTER.y) / zoom,
   }
-  const depth = depthOf(game.person.spot)
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.save()
   ctx.scale(zoom, zoom)
   ctx.translate(-frame.left, -frame.top)
-  drawTerrain(ctx, game.time, frame, depth)
-  if (game.escapedFor === null) drawPerson(ctx, game, pose)
-  // Das Gebüsch, in dem sie gerade verschwunden ist, raschelt
-  const sway = Math.sin(game.time * 31) * Math.exp(-(game.escapedFor ?? 0) * 2.2) * 0.07
-  drawFront(ctx, frame, depth, game.escapedFor !== null, sway)
+  drawTerrain(ctx, game.time, frame)
+  // Gegner und Deckungen von hinten nach vorne
+  const layers = [
+    ...getScenery().screens.map((screen) => ({ depth: screen.foot, draw: () => drawScreen(ctx, screen, frame) })),
+    ...game.soldiers.map((soldier) => ({
+      depth: depthOf(soldier.spot),
+      draw: () => drawPerson(ctx, soldier, game.time, poseOf(soldier, game.time)),
+    })),
+  ].sort((a, b) => a.depth - b.depth)
+  for (const { draw } of layers) draw()
+  for (const soldier of game.soldiers) drawLife(ctx, soldier, game.time, 1 - closeup)
   for (const impact of game.impacts) drawImpact(ctx, impact)
   ctx.restore()
 
   if (closeup < 1) {
-    drawRifle(ctx, rifleOf(game, closeup), game.sinceShot)
-    drawSpread(ctx, game, (1 - raise) * (1 - closeup) * (game.sinceShot < RELOAD_SECONDS ? 0.35 : 1))
+    ctx.save()
+    ctx.globalAlpha = 1 - closeup
+    drawParapet(ctx, game.duck)
+    ctx.restore()
+    drawRifle(ctx, rifleOf(game, Math.max(closeup, easeRaise(game.duck) * DUCKED_RIFLE)), game.sinceShot)
+    drawSpread(ctx, game, (1 - raise) * (1 - closeup) * (1 - game.duck) * (game.sinceShot < RELOAD_SECONDS ? 0.35 : 1))
     drawBreath(ctx, game.breath, raise * (1 - closeup))
   }
-  if (game.escapedFor !== null) drawEscaped(ctx, game.escapedFor)
+  if (game.sinceHurt < HURT_SECONDS) drawHurt(ctx, 1 - game.sinceHurt / HURT_SECONDS)
   if (closeup > 0) {
     ctx.fillStyle = '#000'
     ctx.fillRect(0, 0, WORLD.width, 64 * closeup)
     ctx.fillRect(0, WORLD.height - 64 * closeup, WORLD.width, 64 * closeup)
-    if (game.person.hit) drawCaption(ctx, game.person.hit, closeup)
+    if (game.closeupOf?.hit) drawCaption(ctx, game.closeupOf.hit, closeup)
   }
   drawStatus(ctx, game, markers)
   if (markers) drawMarkers(ctx)
 }
 
+/** So weit senkt sich das Gewehr in Deckung. Beim Nachladen bleibt es zu sehen. */
+const DUCKED_RIFLE = 0.12
+/** So lange bleibt der Bildrand nach einem Treffer rot. */
+const HURT_SECONDS = 0.9
+
 /** Welcher Teil der Szene zu sehen ist: `focus` liegt in der Bildmitte. */
-function cameraOf(game: Game, pose: Pose, closeup: number) {
-  const { spot, x } = game.person
+function cameraOf(game: Game, closeup: number) {
   const middle = toScene(game.view, CENTER)
+  if (!game.closeupOf) return { focus: middle, zoom: game.view.zoom }
+  const { spot, x } = game.closeupOf
+  const pose: Pose = poseOf(game.closeupOf, game.time)
   const body = {
     x: (pose.hip.x + pose.neck.x) / 2,
     y: groundAt(spot, x) - spot.height * 0.36,
@@ -122,19 +139,42 @@ function drawBreath(ctx: Context, { left }: Breath, amount: number): void {
   ctx.restore()
 }
 
-function drawEscaped(ctx: Context, seconds: number): void {
-  const alpha = Math.min(1, seconds * 5, (ESCAPE_SECONDS - seconds) * 3)
+/** Roter Bildrand, wenn man selber getroffen wird. */
+function drawHurt(ctx: Context, strength: number): void {
+  const { width, height } = WORLD
+  const glow = ctx.createRadialGradient(CENTER.x, CENTER.y, height * 0.35, CENTER.x, CENTER.y, width * 0.6)
+  glow.addColorStop(0, 'rgb(150 12 12 / 0)')
+  glow.addColorStop(1, `rgb(150 12 12 / ${0.85 * strength})`)
+  ctx.fillStyle = glow
+  ctx.fillRect(0, 0, width, height)
+}
+
+/** So lange zeigt ein Balken über einem Verletzten, wie viel Leben ihm bleibt. */
+const LIFE_SECONDS = 1.8
+/** In dieser Zeit sinkt das Leben nach einem Treffer. */
+const DRAIN_SECONDS = 0.5
+
+function drawLife(ctx: Context, soldier: Person, time: number, alpha: number): void {
+  const wound = soldier.wounds.at(-1)
+  if (!wound || !isAlive(soldier)) return
+  const age = time - wound.at
+  if (age > LIFE_SECONDS || alpha === 0) return
+  const { height } = soldier.spot
+  const { head } = poseOf(soldier, time)
+  const [width, thick] = [height * 0.42, height * 0.035]
+  const [x, y] = [head.x - width / 2, head.y - height * 0.2]
+  const before = soldier.hit?.damage.before ?? soldier.damage
+  const lost = before + (soldier.damage - before) * smooth(Math.min(1, age / DRAIN_SECONDS))
   ctx.save()
-  ctx.globalAlpha = Math.max(0, alpha)
-  ctx.font = '600 24px system-ui, sans-serif'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillStyle = 'rgb(8 10 14 / 0.8)'
-  ctx.beginPath()
-  ctx.roundRect(CENTER.x - 90, WORLD.height - 78, 180, 46, 8)
-  ctx.fill()
-  ctx.fillStyle = '#ffffff'
-  ctx.fillText('Entkommen', CENTER.x, WORLD.height - 54)
+  ctx.globalAlpha = alpha * Math.min(1, (LIFE_SECONDS - age) * 4)
+  const bar = (inset: number, share: number, color: string) => {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.roundRect(x - inset, y - inset, width * share + 2 * inset, thick + 2 * inset, thick / 2 + inset)
+    ctx.fill()
+  }
+  bar(thick * 0.45, 1, 'rgb(8 10 14 / 0.8)')
+  bar(0, 1 - lost / MAX_DAMAGE, '#ffb35c')
   ctx.restore()
 }
 
@@ -146,29 +186,15 @@ const ZONE_NAMES: Record<Zone, string> = {
   leg: 'Bein',
 }
 
-/** In dieser Zeit sinkt das Leben nach einem Treffer, in Sekunden des Spiels. */
-const DRAIN_SECONDS = 0.5
-
-/** Zeigt im unteren Balken der Nahaufnahme, wo der Schuss getroffen hat und wie viel Leben noch bleibt. */
-function drawCaption(ctx: Context, { zone, lethal, damage, age }: Hit, alpha: number): void {
+/** Zeigt im unteren Balken der Nahaufnahme, wo der tödliche Schuss getroffen hat. */
+function drawCaption(ctx: Context, { zone }: Hit, alpha: number): void {
   ctx.save()
   ctx.globalAlpha = alpha
   ctx.font = '600 24px system-ui, sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = lethal ? '#ffffff' : '#ffb35c'
-  ctx.fillText(`${ZONE_NAMES[zone]}: ${lethal ? 'tödlich' : 'verletzt'}`, CENTER.x, WORLD.height - 39)
-
-  const [width, y] = [180, WORLD.height - 20]
-  const lost = damage.before + (damage.after - damage.before) * smooth(Math.min(1, age / DRAIN_SECONDS))
-  const bar = (length: number, color: string) => {
-    ctx.fillStyle = color
-    ctx.beginPath()
-    ctx.roundRect(CENTER.x - width / 2, y, length, 8, Math.min(4, length / 2))
-    ctx.fill()
-  }
-  bar(width, '#3a414c')
-  if (lost < MAX_DAMAGE) bar(width * (1 - lost / MAX_DAMAGE), '#ffb35c')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillText(`${ZONE_NAMES[zone]}: tödlich`, CENTER.x, WORLD.height - 31)
   ctx.restore()
 }
 

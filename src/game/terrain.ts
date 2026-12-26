@@ -67,62 +67,47 @@ export const BRIDGE_ENDS = [BRIDGE.left.x, BRIDGE.right.x]
 /** So gross ist eine Person, die an dieser Stelle auf dem Boden steht. */
 export const personHeight = (y: number) => Math.max(16, (y - 265) * 0.36)
 
-/** Platz, an dem die Zielperson erscheint und umhergeht. `height` ist ihre Grösse in Einheiten der Szene. */
+/** Woraus die Deckung eines Gegners besteht. */
+export type CoverKind = 'sandbags' | 'crates' | 'barrels'
+
+/** Platz, an dem ein Gegner umhergeht. `height` ist seine Grösse in Einheiten der Szene. */
 export interface Spot extends Point {
   height: number
-  /** Gebüsch, in das sie verletzt flieht. */
+  /** Hier geht er in Deckung, sobald geschossen wird. */
   coverX: number
-  /** Höhe des Bodens rund um den Platz und auf dem Weg zum Gebüsch. */
+  cover: CoverKind
+  /** Höhe des Bodens rund um den Platz und auf dem Weg zur Deckung. */
   ground: (x: number) => number
 }
 
 export const groundAt = (spot: Spot, x: number) => spot.ground(x)
 
-/** Wie weit vorne ein Platz liegt. Verdeckt wird die Person nur von dem, was gleich weit oder weiter vorne steht. */
+/** Wie weit vorne ein Platz liegt. Verdeckt wird ein Gegner nur von dem, was weiter vorne steht. */
 export const depthOf = (spot: Spot) => spot.ground(spot.coverX)
 
-const spot = (x: number, coverX: number, ground: (x: number) => number): Spot => ({
+/** Abstand der Deckung vor dem Gegner, in Körpergrössen. Kisten sind tiefer als Fässer. */
+const COVER_FRONT: Record<CoverKind, number> = { sandbags: 0.07, barrels: 0.1, crates: 0.16 }
+
+/** Wo die Deckung auf dem Boden steht. */
+export const coverFoot = (spot: Spot) => depthOf(spot) + COVER_FRONT[spot.cover] * spot.height
+
+const spot = (x: number, coverX: number, cover: CoverKind, ground: (x: number) => number): Spot => ({
   x,
   y: ground(x),
   height: personHeight(ground(x)),
   coverX,
+  cover,
   ground,
 })
 
 /**
- * Vor der Person steht nichts ausser dem Brückengeländer, auch wenn sie umhergeht oder flieht. Sonst wäre sie
- * falsch verdeckt.
+ * Jeder Gegner hat seinen Platz und seine Deckung, von vorne nach hinten. Zwischen Platz und Deckung steht
+ * auf gleicher Höhe nichts, darum laufen sie sich nie in den Weg.
  */
 export const SPOTS: Spot[] = [
-  spot(1033, 90, () => 835),
-  spot(888, 130, () => 712),
-  spot(672, 1472, () => 755),
-  spot(1280, 778, deckY),
-  spot(652, 52, () => 627),
+  spot(890, 1262, 'sandbags', () => 835),
+  spot(640, 330, 'crates', () => 755),
+  spot(800, 1070, 'barrels', () => 712),
+  spot(652, 440, 'crates', () => 627),
+  spot(1280, 1010, 'sandbags', deckY),
 ]
-
-export interface Leaf extends Point {
-  rx: number
-  ry: number
-}
-
-/** Büsche, hinter denen sich die Person versteckt. Sie halten auch Kugeln auf. */
-export const COVERS: Leaf[][] = SPOTS.map((spot) => {
-  const { height: h, coverX: x } = spot
-  const y = groundAt(spot, x)
-  return [
-    { x: x - 0.12 * h, y: y - 0.72 * h, rx: 0.46 * h, ry: 0.42 * h },
-    { x: x + 0.24 * h, y: y - 0.66 * h, rx: 0.42 * h, ry: 0.4 * h },
-    { x: x - 0.42 * h, y: y - 0.36 * h, rx: 0.42 * h, ry: 0.42 * h },
-    { x: x + 0.44 * h, y: y - 0.38 * h, rx: 0.44 * h, ry: 0.44 * h },
-    { x, y: y - 0.26 * h, rx: 0.6 * h, ry: 0.32 * h },
-  ]
-})
-
-/** Verdeckt ein Gebüsch diesen Punkt? Gebüsche hinter `depth` zählen nicht. */
-export const isCovered = (point: Point, depth = -Infinity) =>
-  COVERS.some(
-    (leaves, i) =>
-      depthOf(SPOTS[i]) >= depth &&
-      leaves.some(({ x, y, rx, ry }) => ((point.x - x) / rx) ** 2 + ((point.y - y) / ry) ** 2 <= 1),
-  )

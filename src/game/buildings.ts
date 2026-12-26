@@ -358,13 +358,13 @@ export function drawBarrel(pen: Pen, x: number, y: number, scale: number, color:
   pen.line([arc(height - ry * 0.12, 0.3, Math.PI - 0.3)], pen.ink * 0.5, mix(color, INK, 0.5))
 }
 
-/** Gestapelte Sandsäcke, die Reihen werden nach oben kürzer. */
-export function drawSandbags(pen: Pen, x: number, y: number, scale: number, perRow: number, rows: number, random: Random): void {
+/** Gestapelte Sandsäcke. Je Reihe werden es nach oben um `taper` weniger. */
+export function drawSandbags(pen: Pen, x: number, y: number, scale: number, perRow: number, rows: number, random: Random, taper = 1): void {
   const [width, height] = [0.62 * scale, 0.25 * scale]
   drawShadow(pen, x, y, (perRow * width) / 2 + height, height * 0.8)
   for (let depth = 1; depth >= 0; depth--) {
     for (let row = 0; row < rows; row++) {
-      const count = perRow - row
+      const count = Math.round(perRow - row * taper)
       for (let i = 0; i < count; i++) {
         const cx = x + (i - (count - 1) / 2) * width * 0.96 + depth * width * 0.45 + (random() - 0.5) * width * 0.08
         const cy = y - (row + 0.5) * height * 0.86 - depth * height * 0.75 + (random() - 0.5) * height * 0.1
@@ -374,7 +374,7 @@ export function drawSandbags(pen: Pen, x: number, y: number, scale: number, perR
   }
 }
 
-function drawSack(pen: Pen, x: number, y: number, width: number, height: number, random: Random): void {
+export function drawSack(pen: Pen, x: number, y: number, width: number, height: number, random: Random): void {
   const color = shade('#c2a878', (random() - 0.5) * 0.2)
   const tilt = (random() - 0.5) * 0.14
   const at = (u: number, v: number) => ({ x: x + (u * width) / 2, y: y + (v * height) / 2 + (u * tilt * width) / 2 })
