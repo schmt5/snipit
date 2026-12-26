@@ -5,10 +5,10 @@ import {
   drawBridge,
   drawBridgeRail,
   drawCabin,
+  drawCart,
   drawCrate,
   drawFarmhouse,
   drawFence,
-  drawJeep,
   drawSandbags,
   drawTower,
   projection,
@@ -27,17 +27,16 @@ import {
   SHRUB,
   type Foliage,
 } from './plants.ts'
-import { curve, heightAt, inside, type Point } from './shapes.ts'
+import { curve, inside, type Point } from './shapes.ts'
 import {
   BRIDGE_ENDS,
-  CLIFF,
   COVERS,
   deckY,
+  depthOf,
   groundAt,
   HORIZON,
   MARGIN,
   personHeight,
-  PLATEAU,
   RIVER,
   ROADS,
   SPOTS,
@@ -50,6 +49,9 @@ type Random = () => number
 const LEFT = -MARGIN
 const RIGHT = WORLD.width + MARGIN
 const BOTTOM = WORLD.height + MARGIN
+
+/** Weiter vorne ist kein Wasser mehr. */
+const RIVER_BOTTOM = 770
 
 /** Grösse eines Meters auf dem Boden an dieser Stelle. */
 const metre = (y: number) => personHeight(y) / 1.8
@@ -110,76 +112,20 @@ function plain(): Prop {
   return pen.prop('grass')
 }
 
-function plateau(): Prop {
-  const pen = new Pen(0.7)
-  const front = list([1216, 358], [1290, 392], [1420, 414], [1560, 428], [RIGHT, 440])
-  const surface = [...PLATEAU, ...curve(front).reverse(), ...curve(CLIFF.foot).reverse()]
-  pen.fill([surface], { from: 240, to: 430, colors: ['#d8cd8d', '#cfc07a', '#c5b26b'] })
-  pen.line([PLATEAU], 0.7, '#7d7a4a')
-  return pen.prop('grass')
-}
-
-/** Felswand aus zwei Reihen Blöcken. Die vordere ist niedriger und verdeckt den Fuss der hinteren. */
-function cliff(): Prop {
-  const random = createRandom(34)
-  const pen = new Pen(0.75)
-  const [top, foot] = [curve(CLIFF.top), curve(CLIFF.foot)]
-  pen.fill([[...top, ...[...foot].reverse()]], '#8d7663')
-  const [from, to] = [CLIFF.top[0].x + 4, CLIFF.top[CLIFF.top.length - 1].x - 6]
-  for (const [low, high] of [[0.15, 1], [0, 0.5]]) {
-    let x = from + random() * 10
-    while (x < to) {
-      const width = (high === 1 ? 26 : 20) + random() * 22
-      const center = Math.min(to, x + width / 2)
-      const [ceiling, floor] = [heightAt(top, center), heightAt(foot, center)]
-      const height = (floor - ceiling) * (high - low) * (0.85 + random() * 0.25)
-      if (height > 5) drawBoulder(pen, center, floor - (floor - ceiling) * low, width * 0.62, height, random)
-      x += width * 0.82
-    }
-  }
-  return pen.prop('stone')
-}
-
-/** Kantiger Block: helle Oberseite, mittlere Vorderseite, rechte Flanke im Schatten. */
-function drawBoulder(pen: Pen, x: number, y: number, half: number, height: number, random: Random): void {
-  const stone = mix('#ab927a', random() < 0.5 ? '#c4a88a' : '#96806c', random() * 0.7)
-  const at = (u: number, v: number) => ({
-    x: x + (u + v * 0.22 + (random() - 0.5) * 0.16) * half,
-    y: y - (v + (random() - 0.5) * 0.08) * height,
-  })
-  const [footLeft, footRight] = [at(-1.1, 0), at(0.95, 0)]
-  const [left, shoulder] = [at(-1.05, 0.5), at(-0.82, 0.84)]
-  const [peak, back] = [at(-0.25, 1), at(0.5, 0.96)]
-  const [right, waist] = [at(0.9, 0.72), at(1.02, 0.35)]
-  const [edge, edgeFoot] = [at(0.32, 0.74), at(0.4, 0)]
-  const outline = [footLeft, left, shoulder, peak, back, right, waist, footRight]
-  pen.fill([outline], stone)
-  pen.fill([[shoulder, peak, back, right, edge]], mix(stone, '#f0dcb4', 0.5))
-  pen.fill([[edge, right, waist, footRight, edgeFoot]], mix(stone, INK, 0.32))
-  pen.line([outline], pen.ink, INK, { closed: true })
-  pen.line([[shoulder, edge, right], [edge, edgeFoot]], pen.ink * 0.45, mix(stone, INK, 0.55))
-  const cracks = Array.from({ length: 3 }, () => {
-    const u = -0.8 + random() * 0.9
-    const v = 0.35 + random() * 0.35
-    return [at(u, v), at(u + 0.06, v - 0.14), at(u - 0.05, v - 0.28)]
-  })
-  pen.line(cracks, pen.ink * 0.45, mix(stone, INK, 0.6))
-}
-
 function river(): Prop[] {
   const random = createRandom(5)
   const bank = new Pen(0.8)
   bank.line([RIVER], 13, '#cdb283', { closed: true })
   bank.line([RIVER], 6, '#b2966b', { closed: true })
   const water = new Pen(0.8)
-  water.fill([RIVER], { from: HORIZON, to: 600, colors: ['#c3d2c8', '#93b3b0', '#7aa1a3', '#6b9599'] })
+  water.fill([RIVER], { from: HORIZON, to: 760, colors: ['#c3d2c8', '#93b3b0', '#7aa1a3', '#6b9599'] })
   water.line([RIVER], 0.8, '#5b5240', { closed: true })
   // Ruhige Spiegelungen
   const streaks = (count: number, color: string) => {
     const polygons: Point[][] = []
     while (polygons.length < count) {
       const x = LEFT + random() * (RIGHT - LEFT)
-      const y = HORIZON + random() * 310
+      const y = HORIZON + random() * (RIVER_BOTTOM - HORIZON)
       const length = 6 + (y - HORIZON) * 0.14 * (0.4 + random())
       const thick = 0.4 + (y - HORIZON) * 0.006
       if (![-1.1, 0, 1.1].every((side) => inside({ x: x + side * length, y }, RIVER))) continue
@@ -187,8 +133,8 @@ function river(): Prop[] {
     }
     water.fill(polygons, color, { smooth: true })
   }
-  streaks(130, '#4f7f8455')
-  streaks(110, '#dbe6d677')
+  streaks(170, '#4f7f8455')
+  streaks(150, '#dbe6d677')
   return [bank.prop('sand'), water.prop('water')]
 }
 
@@ -202,7 +148,7 @@ function roads(): Prop {
     const polygons: Point[][] = []
     for (let i = 0; i < count * 14 && polygons.length < count; i++) {
       const x = LEFT + random() * (RIGHT - LEFT)
-      const y = 260 + random() * (BOTTOM - 260)
+      const y = HORIZON + random() * (BOTTOM - HORIZON)
       const rx = (size * personHeight(y) * (0.5 + random())) / 50
       if (![-1.2, 1.2].every((side) => onRoad({ x: x + side * rx, y }) && onRoad({ x, y: y + side * rx * 0.3 }))) continue
       const [a, b] = [0.12 + random() * 0.2, 0.12 + random() * 0.2]
@@ -210,15 +156,15 @@ function roads(): Prop {
     }
     pen.fill(polygons, color, { smooth: true })
   }
-  flecks(150, 26, '#e8d0a266')
-  flecks(130, 20, '#b8956055')
-  flecks(160, 9, '#a07f5255')
+  flecks(110, 26, '#e8d0a266')
+  flecks(100, 20, '#b8956055')
+  flecks(130, 9, '#a07f5255')
   flecks(420, 1.7, '#8d7355')
   flecks(420, 1.3, '#efdcb4')
   return pen.prop('sand')
 }
 
-/** Flecken und Büschel im Gras, in Kacheln, damit das Zielfernrohr nur wenige davon zeichnet. */
+/** Flecken und Büschel im Gras, in Kacheln, damit die Nahaufnahme nur wenige davon zeichnet. */
 function meadow(): Prop[] {
   const random = createRandom(11)
   const size = 100
@@ -230,11 +176,11 @@ function meadow(): Prop[] {
     ;(tile[color] ??= []).push(...polygons)
   }
   const isGrass = (point: Point) =>
-    point.y > heightAt(PLATEAU_OR_PLAIN, point.x) + 2 && !inside(point, RIVER) && !inside(point, CLIFF_AREA) && !onRoad(point)
+    point.y > HORIZON + 14 && !inside(point, RIVER) && !onRoad(point)
 
-  for (let i = 0; i < 680; i++) {
+  for (let i = 0; i < 420; i++) {
     const x = LEFT + random() * (RIGHT - LEFT)
-    const y = 262 + random() * (BOTTOM - 262)
+    const y = HORIZON + random() * (BOTTOM - HORIZON)
     const rx = personHeight(y) * (0.5 + random() * 1.3)
     if (![-1, 0, 1].every((side) => isGrass({ x: x + side * rx, y }) && isGrass({ x, y: y + side * rx * 0.25 }))) continue
     const patch = Array.from({ length: 12 }, (_, j) => ({
@@ -243,20 +189,20 @@ function meadow(): Prop[] {
     }))
     add(random() < 0.5 ? '#e3d18a55' : '#8f924b44', x, y, [patch])
   }
-  for (let i = 0; i < 9900; i++) {
+  for (let i = 0; i < 5200; i++) {
     const x = LEFT + random() * (RIGHT - LEFT)
-    const y = 250 + random() ** 0.85 * (BOTTOM - 250)
+    const y = HORIZON + random() ** 0.9 * (BOTTOM - HORIZON)
     if (!isGrass({ x, y })) continue
     const tone = random()
     const color = tone < 0.4 ? '#8c8a45' : tone < 0.7 ? '#a99c52' : tone < 0.9 ? '#e2d08a' : '#6e7a3c'
-    add(color, x, y, blades(x, y, personHeight(y) * (0.08 + random() * 0.13), 4, random))
+    add(color, x, y, blades(x, y, personHeight(y) * (0.06 + random() * 0.1), 4, random))
   }
   // Gras wächst in den Weg hinein, damit der Rand nicht wie ausgeschnitten wirkt
   for (const road of ROADS) {
     for (const { x, y } of road) {
       for (let i = 0; i < 9; i++) {
         const spot = { x: x + (random() - 0.5) * 44, y: y + (random() - 0.5) * 9 }
-        const height = personHeight(y) * (0.09 + random() * 0.12)
+        const height = personHeight(y) * (0.06 + random() * 0.09)
         const isEdge = onRoad({ x: spot.x, y: spot.y + 4 }) !== onRoad({ x: spot.x, y: spot.y - 4 })
         if (isEdge && !inside(spot, RIVER)) add(random() < 0.5 ? '#a99c52' : '#8c8a45', spot.x, spot.y, blades(spot.x, spot.y + 1, height, 5, random))
       }
@@ -267,23 +213,6 @@ function meadow(): Prop[] {
     for (const [color, polygons] of Object.entries(colors)) pen.fill(polygons, color, { smooth: color.length > 7 })
     return pen.prop('grass')
   })
-}
-
-const PLATEAU_OR_PLAIN = [...list([LEFT - 1, 322], [500, 308], [836, 356]), ...PLATEAU]
-const CLIFF_AREA = [...curve(CLIFF.top), ...curve(CLIFF.foot).reverse()]
-
-/** Kleine Böschung vorne in der Wiese: Grasrand mit Erde darunter. */
-function foreground(): Prop {
-  const random = createRandom(77)
-  const pen = new Pen(1.1)
-  const rim = curve(list([740, 918], [800, 886], [900, 872], [1010, 878], [1090, 852], [1200, 846], [1330, 862], [1460, 846], [1600, 852], [RIGHT, 846]))
-  const earth = rim.map(({ x, y }, i) => ({ x, y: y + 5 + 5 * Math.sin(i * 1.7) + random() * 5 }))
-  pen.fill([[...rim, ...earth.reverse()]], '#8f6d47')
-  pen.line([rim], 1.1, INK)
-  for (const { x, y } of rim) {
-    if (random() < 0.75) pen.fill(blades(x, y + 4, 12 + random() * 12, 6, random), random() < 0.5 ? '#8c8a45' : '#a99c52')
-  }
-  return pen.prop('grass')
 }
 
 /** Hohes Gras vorne in den Ecken. */
@@ -300,6 +229,9 @@ function tallGrass(from: number, to: number, y: number, height: number, seed: nu
   }
   return pen.prop('grass')
 }
+
+/** Grösse eines Meters auf der Brücke. */
+const BRIDGE_METRE = metre(575)
 
 type Placed = [depth: number, prop: Prop]
 
@@ -321,98 +253,64 @@ function objects(): Prop[] {
   const rock = (x: number, y: number, size: number) =>
     place(y, 'stone', 0, (pen, random) => drawRock(pen, x, y, size, random))
 
-  // Wald links
-  tree(-160, 404, 268, OLIVE, 0.2)
-  fir(-104, 402, 250, 0.16)
-  tree(-66, 410, 226, OAK, 0.1)
-  tree(-150, 640, 300, OAK, 0, 44)
-  for (const [x, y, size] of [[-176, 424, 34], [-112, 428, 38], [-40, 426, 30], [-96, 652, 34], [-60, 760, 40], [-150, 800, 52]]) bush(x, y, size)
-  tree(24, 404, 262, OAK, 0.24)
-  tree(118, 396, 214, OLIVE, 0.2)
-  fir(172, 398, 236, 0.16)
-  tree(352, 392, 150, OLIVE, 0.16)
-  fir(232, 404, 296)
-  tree(296, 408, 206, OLIVE, 0.04)
-  tree(60, 602, 344, OAK, 0, 60)
-  for (const [x, y, size] of [[10, 420, 40], [96, 418, 34], [160, 424, 30], [288, 416, 26], [340, 412, 28], [398, 408, 24], [430, 402, 20], [488, 412, 18]]) bush(x, y, size)
-  for (const [x, y, size] of [[8, 610, 40], [128, 604, 32], [24, 690, 44]]) bush(x, y, size)
-
-  // Anhöhe
-  tree(960, 256, 66, OLIVE, 0.16)
-  fir(1226, 246, 108, 0.12)
-  fir(1254, 246, 78, 0.2)
-  for (const [x, y, size, haze] of [[1300, 250, 88, 0.36], [1366, 254, 126, 0.28], [1436, 258, 100, 0.34], [1500, 262, 134, 0.26], [1580, 268, 120, 0.3], [1660, 272, 140, 0.26]]) {
-    tree(x, y, size, x % 4 ? OLIVE : OAK, haze, 14)
+  // Wald hinter der Scheune
+  for (const [x, y, size, haze] of [[-150, 452, 330, 0.12], [-40, 440, 290, 0.16], [70, 446, 316, 0.12], [178, 430, 262, 0.18], [560, 414, 190, 0.22], [648, 392, 150, 0.28]]) {
+    tree(x, y, size, x % 4 ? OLIVE : OAK, haze, 24)
   }
-  tree(1492, 300, 84, OLIVE, 0.08)
-  fir(886, 372, 116, 0.06)
-  tree(1556, 424, 224, OAK, 0, 44)
-  tree(1740, 280, 128, OAK, 0.28, 14)
-  tree(1724, 446, 210, OLIVE, 0, 40)
-  for (const [x, y, size] of [[1660, 440, 24], [1690, 660, 38], [1770, 676, 46], [1780, 456, 34]]) bush(x, y, size)
-  for (const [x, y, size] of [[926, 252, 10], [984, 252, 12], [1022, 254, 9], [1340, 262, 11], [1502, 306, 16], [1560, 300, 20], [1610, 306, 22], [858, 378, 18], [908, 386, 14], [1044, 394, 15], [1090, 392, 20], [1130, 388, 13], [1500, 424, 22], [1604, 436, 30], [1450, 414, 13], [1192, 300, 8]]) {
-    bush(x, y, size, y < 320 ? OLIVE : SHRUB, y < 320 ? 0.1 : 0)
+  fir(262, 432, 320, 0.14)
+  fir(610, 418, 236, 0.16)
+  fir(500, 408, 214, 0.24)
+  for (const [x, y, size] of [[560, 432, 30], [606, 452, 34], [660, 500, 24], [520, 428, 26], [694, 540, 20]]) bush(x, y, size)
+
+  // Auf der anderen Seite des Flusses
+  for (const [x, y, size, haze] of [[1010, 372, 96, 0.4], [1082, 384, 124, 0.34], [1500, 420, 230, 0.24], [1610, 438, 270, 0.2], [1720, 452, 300, 0.16]]) {
+    tree(x, y, size, x % 4 ? OLIVE : OAK, haze, 20)
   }
-  for (const [x, y, size] of [[766, 384, 9], [788, 387, 13], [874, 392, 9], [940, 400, 13], [968, 396, 21], [996, 402, 10], [1188, 262, 7], [1210, 264, 12], [1232, 266, 8], [1470, 332, 11], [1398, 470, 12], [1420, 474, 20], [1452, 478, 14], [1258, 344, 7]]) rock(x, y, size)
+  fir(1140, 398, 190, 0.26)
+  fir(1184, 404, 156, 0.3)
+  fir(1040, 392, 128, 0.32)
+  for (const [x, y, size] of [[888, 400, 10], [900, 440, 13], [952, 482, 17], [1012, 506, 15], [1412, 540, 26], [1530, 548, 24], [1664, 566, 34]]) bush(x, y, size, SHRUB, 0.04)
+  for (const [x, y, size] of [[868, 446, 9], [930, 478, 11], [1096, 530, 13], [1118, 534, 9], [1300, 546, 11]]) rock(x, y, size)
+  place(452, 'wood', 0.08, (pen, random) => drawTower(pen, projection(972, 440, metre(440), [0.98, 0.06], [0.32, -0.28]), 4.6, random))
+  place(414, 'wood', 0.2, (pen, random) => drawCabin(pen, projection(1236, 414, metre(414), [0.86, -0.12], [-0.9, -0.1]), random))
+  place(524, 'wood', 0.02, (pen, random) => drawFarmhouse(pen, projection(1322, 512, metre(512), [-0.88, -0.18], [0.92, -0.18]), random))
 
-  // Wiese und Ufer
-  for (const [x, y, size] of [[300, 452, 15], [328, 456, 22], [364, 458, 26], [400, 456, 20], [430, 452, 12], [262, 402, 12], [744, 560, 10], [776, 566, 21], [806, 570, 12], [870, 540, 15], [892, 543, 9], [1420, 592, 10], [480, 636, 9]]) rock(x, y, size)
-  for (const [x, y, size] of [[880, 556, 13], [1404, 572, 22], [1540, 610, 34], [1590, 640, 40], [1498, 590, 20], [560, 440, 12], [1010, 560, 13], [752, 584, 12]]) bush(x, y, size)
+  // Die Brücke führt über den Fluss, darum hat sie keinen einzelnen Fusspunkt
+  const bridge = new Pen(BRIDGE_METRE * 0.026)
+  drawBridge(bridge, BRIDGE_ENDS, deckY, BRIDGE_METRE, createRandom(seed++))
+  placed.push([575, bridge.prop('wood')])
 
-  // Gebäude
-  const front: [number, number] = [0.92, -0.23]
-  const back: [number, number] = [-0.86, -0.25]
-  place(504, 'wood', 0, (pen, random) => drawTower(pen, projection(602, 496, 20, [0.98, 0.07], [0.32, -0.3]), 7.6, random))
-  place(252, 'wood', 0.06, (pen, random) => drawTower(pen, projection(1040, 250, 11.4, [0.98, 0.05], [0.3, -0.26]), 6.6, random))
-  place(270, 'wood', 0.08, (pen, random) => drawCabin(pen, projection(1182, 262, 14, [0.86, -0.12], [-0.9, -0.1]), random))
-  place(296, 'wood', 0.03, (pen, random) => drawCabin(pen, projection(1424, 296, 16, [0.86, -0.12], [-0.92, -0.1]), random))
-  // Die Brücke führt in die Tiefe, darum hat sie keinen einzelnen Fusspunkt
-  const bridge = new Pen(metre(420) * 0.034)
-  drawBridge(bridge, BRIDGE_ENDS, deckY, createRandom(seed++))
-  placed.push([420, bridge.prop('wood')])
-  place(690, 'wood', 0, (pen, random) => drawFarmhouse(pen, projection(1190, 684, 28, [-0.88, -0.2], [0.92, -0.2]), random))
-  place(776, 'wood', 0, (pen, random) => drawBarn(pen, projection(362, 776, 33, front, back), random))
-  place(728, 'metal', 0, (pen) => drawJeep(pen, projection(1424, 728, 30, [-0.62, -0.3], [0.96, -0.24])))
-
+  // Hof
+  const front: [number, number] = [0.92, -0.2]
+  const back: [number, number] = [-0.86, -0.22]
+  place(600, 'wood', 0, (pen, random) => drawBarn(pen, projection(306, 600, metre(600), front, back), random))
   const crate = (x: number, y: number, size: number) =>
     place(y, 'wood', 0, (pen, random) => drawCrate(pen, projection(x, y, metre(y), front, back), size, random))
-  crate(556, 742, 1.1)
-  crate(536, 772, 1.15)
-  crate(1330, 672, 0.95)
-  crate(1286, 694, 0.85)
-  crate(1520, 664, 0.9)
-  crate(1160, 872, 1.35)
-  crate(1204, 884, 1.15)
   const barrel = (x: number, y: number, color: string) =>
     place(y, 'metal', 0, (pen) => drawBarrel(pen, x, y, metre(y) * 1.1, color))
-  barrel(258, 772, '#7d8580')
-  barrel(284, 780, '#9a5340')
-  barrel(1040, 676, '#7d8580')
-  barrel(1262, 866, '#87917f')
   const sandbags = (x: number, y: number, perRow: number, rows: number) =>
     place(y, 'sand', 0, (pen, random) => drawSandbags(pen, x, y, metre(y), perRow, rows, random))
-  sandbags(604, 792, 4, 4)
-  sandbags(420, 864, 6, 4)
-  sandbags(936, 664, 4, 4)
-  sandbags(1120, 694, 3, 3)
-
   const fence = (...posts: [number, number][]) =>
     place(Math.max(...posts.map(([, y]) => y)), 'wood', 0, (pen, random) => drawFence(pen, list(...posts), metre(posts[0][1]), random))
-  fence([LEFT, 668], [-40, 662], [40, 654], [104, 648], [160, 640])
-  fence([536, 690], [580, 702], [612, 736])
-  fence([1226, 878], [1300, 868], [1386, 850], [1476, 830], [1560, 806], [1660, 790])
-  fence([1236, 252], [1262, 250], [1288, 254])
-  fence([1436, 294], [1462, 290], [1490, 292], [1516, 288])
+  crate(690, 578, 0.95)
+  crate(642, 596, 0.8)
+  barrel(596, 592, '#7d8580')
+  barrel(568, 598, '#9a5340')
+  fence([1006, 424], [1050, 420], [1100, 422], [1150, 428])
+  place(622, 'wood', 0, (pen, random) => drawCart(pen, projection(300, 618, metre(618), [0.8, -0.2], [-0.94, -0.12]), random))
+  sandbags(1064, 502, 5, 3)
+  for (const [x, y, size] of [[1130, 684, 10], [1012, 660, 9], [1272, 708, 14], [1420, 726, 12]]) rock(x, y, size)
+  for (const [x, y, size] of [[1238, 712, 20], [946, 640, 12]]) bush(x, y, size)
 
   // Vordergrund, hier steht nie jemand dahinter
-  placed.push([850, foreground()])
-  for (const [x, y, size] of [[20, 836, 58], [104, 872, 50], [-30, 900, 70], [1580, 846, 74], [1490, 880, 48], [1640, 900, 90]]) bush(x, y, size)
-  rock(1372, 902, 64)
-  rock(1212, 906, 26)
-  rock(986, 908, 15)
-  placed.push([905, tallGrass(LEFT, 210, 930, 110, 61)])
-  placed.push([906, tallGrass(610, 940, 930, 62, 62)])
-  placed.push([907, tallGrass(1440, RIGHT, 930, 120, 63)])
+  tree(1800, 830, 600, OAK, 0, 60)
+  for (const [x, y, size] of [[1590, 868, 60], [1660, 900, 90], [-20, 880, 84], [60, 916, 60]]) bush(x, y, size)
+  rock(470, 896, 30)
+  rock(528, 902, 16)
+  rock(1180, 900, 24)
+  placed.push([905, tallGrass(LEFT, 330, 936, 100, 61)])
+  placed.push([906, tallGrass(560, 900, 946, 60, 62)])
+  placed.push([907, tallGrass(1290, RIGHT, 936, 104, 63)])
   return placed.sort(([a], [b]) => a - b).map(([, prop]) => prop)
 }
 
@@ -421,13 +319,16 @@ export interface Glint extends Point {
   phase: number
 }
 
+/** Was die Person verdecken kann: Gebüsche zum Verstecken und das vordere Brückengeländer. */
+export interface Screen extends Prop {
+  foot: number
+}
+
 export interface Scenery {
   /** Von hinten nach vorne. */
   props: Prop[]
-  /** Liegt vor der Person: das vordere Brückengeländer. */
-  front: Prop
-  /** Gebüsche zum Verstecken, in der Reihenfolge der Plätze. */
-  covers: Prop[]
+  /** Von hinten nach vorne. */
+  screens: Screen[]
   /** Bewegtes Glitzern auf freiem Wasser. */
   glints: Glint[]
 }
@@ -440,45 +341,45 @@ export const getScenery = (): Scenery => (scenery ??= createScenery())
 function createScenery(): Scenery {
   const props = [
     mountains(),
-    treeLine(LEFT, 780, (x) => 316 - x * 0.02, 34, 0.56, 21),
-    treeLine(850, 960, () => 306, 20, 0.5, 22),
+    treeLine(LEFT, 780, (x) => 322 - x * 0.016, 40, 0.5, 21),
+    treeLine(860, RIGHT, (x) => 306 + (x - 860) * 0.014, 34, 0.5, 22),
     plain(),
-    treeLine(250, 640, (x) => 336 - (x - 250) * 0.02, 44, 0.34, 23),
+    treeLine(LEFT, 720, (x) => 356 - x * 0.02, 60, 0.34, 23),
     ...river(),
-    treeLine(400, 500, (x) => 358 - (x - 400) * 0.08, 38, 0.18, 24),
-    plateau(),
-    cliff(),
+    treeLine(960, RIGHT, (x) => 334 + (x - 960) * 0.03, 50, 0.38, 24),
     roads(),
     ...meadow(),
     ...objects(),
   ]
-  const rail = new Pen(0.8)
-  drawBridgeRail(rail, BRIDGE_ENDS, deckY)
-  const covers = SPOTS.map((spot, i) => {
-    const pen = new Pen((spot.height / 1.8) * 0.034)
+  const rail = new Pen(BRIDGE_METRE * 0.026)
+  drawBridgeRail(rail, BRIDGE_ENDS, deckY, BRIDGE_METRE)
+  const screens = SPOTS.map((spot, i): Screen => {
+    const pen = new Pen((spot.height / 1.8) * 0.03)
     drawShadow(pen, spot.coverX, groundAt(spot, spot.coverX) + spot.height * 0.02, spot.height * 1.02, spot.height * 0.09)
     drawFoliage(pen, COVERS[i], SHRUB, createRandom(40 + i), 34)
-    return { ...pen.prop('grass'), foot: groundAt(spot, spot.coverX) }
+    return { ...pen.prop('grass'), foot: depthOf(spot) }
   })
+  screens.push({ ...rail.prop('wood'), foot: Math.max(...BRIDGE_ENDS.map(deckY)) + 1 })
+  screens.sort((a, b) => a.foot - b.foot)
 
   const random = createRandom(3)
   const glints: Glint[] = []
-  while (glints.length < 170) {
+  while (glints.length < 200) {
     const x = LEFT + random() * (RIGHT - LEFT)
-    const y = HORIZON + random() * 310
+    const y = HORIZON + random() * (RIVER_BOTTOM - HORIZON)
     const length = 4 + (y - HORIZON) * 0.07 * (0.5 + random())
     const isFree = [-1.3, 0, 1.3].every((side) => topmost(props, { x: x + side * length, y })?.surface === 'water')
     if (isFree) glints.push({ x, y, length, phase: random() * 6.283 })
   }
-  return { props, front: rail.prop('wood'), covers, glints }
+  return { props, screens, glints }
 }
 
 const topmost = (props: Prop[], point: Point) => props.findLast((prop) => hits(prop, point))
 
 /** Was an dieser Stelle zu sehen ist, wenn dort keine Person steht. */
 export function propAt(point: Point): Prop | undefined {
-  const { props, front, covers } = getScenery()
-  return topmost(covers, point) ?? topmost([front], point) ?? topmost(props, point)
+  const { props, screens } = getScenery()
+  return topmost(screens, point) ?? topmost(props, point)
 }
 
 /** Was ein Schuss an dieser Stelle trifft, wenn dort keine Person steht. */

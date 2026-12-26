@@ -27,11 +27,11 @@ export function GamePage() {
             </button>
           </div>
           <dl>
-            <dt>Feldstecher und Zielfernrohr wechseln</dt>
+            <dt>Zielen</dt>
             <dd>rechte Maustaste</dd>
             <dt>Schuss</dt>
-            <dd>linke Maustaste</dd>
-            <dt>Atem anhalten</dt>
+            <dd>linke Maustaste, danach lädt das Gewehr nach</dd>
+            <dt>Beim Zielen Atem anhalten</dt>
             <dd>Leertaste halten</dd>
             <dt>Pause</dt>
             <dd>Esc</dd>

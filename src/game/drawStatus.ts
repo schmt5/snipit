@@ -1,5 +1,5 @@
 import { MARKER_HALO, MARKERS } from '../phone/markers.ts'
-import { easeScope, RESTART_SECONDS, type Game } from './game.ts'
+import { easeRaise, RESTART_SECONDS, type Game } from './game.ts'
 import { WORLD } from './terrain.ts'
 
 type Context = CanvasRenderingContext2D
@@ -13,7 +13,7 @@ const LEFT_WITH_MARKER = MARKERS.pink.x + MARKER_HALO + 12
 
 /** Aufmerksamkeit und Treffer oben links, nach der Entdeckung das Ergebnis der Runde. */
 export function drawStatus(ctx: Context, game: Game, markers: boolean): void {
-  const visible = 1 - easeScope(game.closeup)
+  const visible = 1 - easeRaise(game.closeup)
   if (visible === 0) return
   ctx.save()
   ctx.textBaseline = 'middle'

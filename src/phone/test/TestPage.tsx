@@ -69,20 +69,9 @@ export function TestPage() {
                 onChange={(event) => range.configure({ distanceCm: event.target.valueAsNumber })}
               />
             </label>
-            <label>
-              Dämpfung im Zielfernrohr: {settings.scopeDamping}×
-              <input
-                type="range"
-                min={1}
-                max={9}
-                step={0.5}
-                value={settings.scopeDamping}
-                onChange={(event) => range.configure({ scopeDamping: event.target.valueAsNumber })}
-              />
-            </label>
           </section>
           <p className="note">
-            Schiessen und Zielfernrohr gehen auch mit der linken und rechten Maustaste. Die kleinsten
+            Schiessen und Zielen gehen auch mit der linken und rechten Maustaste. Die kleinsten
             Scheiben sind so gross wie ein Kopf im Spiel.
           </p>
         </aside>

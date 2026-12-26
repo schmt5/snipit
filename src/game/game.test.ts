@@ -1,33 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import { MouseAim, sway } from './aimSource.ts'
 import {
+  AIM_ZOOM,
   ALARM_SECONDS,
-  BINOCULAR_ZOOM,
   createGame as createNewGame,
+  HIP_SPREAD,
   recoil,
   RELOAD_SECONDS,
   RESTART_SECONDS,
-  SCOPE_ZOOM,
   STEP,
   step,
   timeScale,
-  zoomOf,
   type Game,
   type GameEvent,
   type Input,
 } from './game.ts'
-import { bulletAt, distanceOf, dropAt, flightSeconds, landingDistance, ZERO_METRES } from './ballistics.ts'
+import { distanceOf, flightSeconds, landingDistance } from './ballistics.ts'
 import { propAt, surfaceAt } from './scenery.ts'
-import { deckY, groundAt, isCovered, personHeight, SPOTS, toAimArea, type Point, type Spot } from './terrain.ts'
-import { reactionTime, type Zone } from './falls.ts'
+import { AIM_AREA, deckY, depthOf, groundAt, isCovered, personHeight, SPOTS, toAimArea, WORLD, type Point, type Spot } from './terrain.ts'
+import { reactionTime, STANDING, type Zone } from './falls.ts'
 import { GAIT_SPEED } from './gait.ts'
-import { createPerson, poseOf, scare, shootPerson, speedOf, type Pose } from './person.ts'
+import { createPerson, HEAD_RADIUS, MAX_DAMAGE, poseOf, scare, shootPerson, speedOf, type Pose } from './person.ts'
+import { BOLT, reloadAt, rifleOf } from './rifle.ts'
 import { RANGE } from './stroll.ts'
+import { createView, toScene, toScreen, updateView } from './view.ts'
 
 const SKY = { x: 800, y: 50 }
 
-/** Neues Spiel mit dem Zielfernrohr am Auge, weil man nur so schiessen kann. */
-const createGame = (seed: number): Game => ({ ...createNewGame(seed), scoped: true, scope: 1 })
+/** Neues Spiel mit dem Gewehr im Anschlag, weil der Schuss nur so genau trifft. */
+const createGame = (seed: number): Game => ({ ...createNewGame(seed), aiming: true, raise: 1 })
 
 /** Neues Spiel mit der Person an diesem Platz. */
 function createGameAt(spot: Spot, direction: 1 | -1 = 1, seed = 2): Game {
@@ -36,18 +37,18 @@ function createGameAt(spot: Spot, direction: 1 | -1 = 1, seed = 2): Game {
   return game
 }
 
-/** Tasten gelten nur im ersten Zeittakt, wie bei der echten Eingabe. */
-function run(game: Game, seconds: number, first: Partial<Input> = {}): GameEvent[] {
-  const idle = { aim: first.aim ?? SKY, fire: false, toggleScope: false }
-  const events = step(game, { ...idle, ...first })
-  for (let i = 1; i < Math.round(seconds / STEP); i++) events.push(...step(game, idle))
+/** Zielt auf einen Punkt der Szene. Der Abzug gilt nur im ersten Zeittakt, wie bei der echten Eingabe. */
+function run(game: Game, seconds: number, { aim = SKY, fire = false } = {}): GameEvent[] {
+  const events: GameEvent[] = []
+  for (let i = 0; i < Math.max(1, Math.round(seconds / STEP)); i++) {
+    const input: Input = { pointer: toScreen(game.view, aim), fire: fire && i === 0, toggleAim: false }
+    events.push(...step(game, input))
+  }
   return events
 }
 
 const distance = (game: Game) => distanceOf(game.person.spot.height)
-/** Hält so viel höher, wie die Kugel bis zur Person fällt. */
-const shoot = (game: Game, { x, y }: Point, seconds = 1) =>
-  run(game, seconds, { aim: { x, y: y - dropAt(distance(game)) }, fire: true })
+const shoot = (game: Game, aim: Point, seconds = 1) => run(game, seconds, { aim, fire: true })
 const flight = (game: Game) => flightSeconds(distance(game))
 const headOf = (game: Game) => poseOf(game.person, game.time).head
 
@@ -70,14 +71,14 @@ describe('Schuss', () => {
     const game = createGame(1)
     const head = headOf(game)
     const { height } = game.person.spot
-    expect(shoot(game, { x: head.x + height * 0.11, y: head.y })).toEqual(['shot', 'grass'])
+    expect(shoot(game, { x: head.x + height * 0.11, y: head.y })).toEqual(['shot', 'water'])
     expect(game.person.hit).toBeNull()
   })
 
   it('zählt der Moment des Abdrückens, nicht die Bewegung danach', () => {
     const game = createGame(1)
-    step(game, { aim: headOf(game), fire: true, toggleScope: false })
-    expect(run(game, 1, { aim: SKY })).toEqual(['hit'])
+    step(game, { pointer: toScreen(game.view, headOf(game)), fire: true, toggleAim: false })
+    expect(run(game, 0.3, { aim: SKY })).toEqual(['hit'])
   })
 
   it('ist erst nach dem Repetieren wieder möglich', () => {
@@ -87,90 +88,65 @@ describe('Schuss', () => {
     expect(shoot(game, SKY, 0.1)).toEqual(['shot'])
   })
 
-  it('schlägt den Lauf hoch, der bis zum Einschlag fast zurück ist', () => {
-    // Vorne ist die Flugzeit am kürzesten
-    const game = createGameAt(SPOTS[0])
-    shoot(game, SKY, 0.06)
-    expect(recoil(game).y).toBeLessThan(-10)
-    run(game, flight(game) - 0.06)
-    expect(Math.abs(recoil(game).y)).toBeLessThan(2.5)
+  it('schlägt den Lauf hoch, der schnell wieder zurück ist', () => {
+    const game = createGame(1)
+    shoot(game, SKY, 0.05)
+    expect(recoil(game).y).toBeLessThan(-20)
+    run(game, 0.35)
+    expect(Math.abs(recoil(game).y)).toBeLessThan(1)
   })
 })
 
-describe('Schwerkraft', () => {
-  /** Zeigt genau auf den Punkt, ohne höher zu halten. */
-  const shootStraight = (game: Game, aim: Point) => run(game, 1, { aim, fire: true })
+describe('Distanz', () => {
   const byDistance = [...SPOTS].sort((a, b) => b.height - a.height)
 
-  it('zieht den Schuss mit der Distanz immer stärker nach unten', () => {
-    // Sichtbar im Fadenkreuz und in Metern, dort wächst der Fall immer schneller
-    const metres = (distance: number) => dropAt(distance) * distance
-    expect(dropAt(ZERO_METRES)).toBeCloseTo(0)
-    for (const [near, middle, far] of [[150, 200, 250], [200, 250, 300], [250, 300, 350]]) {
-      expect(dropAt(far)).toBeGreaterThan(dropAt(middle))
-      expect(metres(far) - metres(middle)).toBeGreaterThan(metres(middle) - metres(near))
+  it('trifft überall den Kopf, auf den das Korn zeigt', () => {
+    for (const spot of SPOTS) {
+      const game = createGameAt(spot)
+      expect(shoot(game, headOf(game))).toContain('hit')
+      expect(game.person.hit?.zone).toBe('head')
     }
   })
 
-  it('trifft vorne den Kopf, auf den man zielt', () => {
-    const game = createGameAt(byDistance[0])
-    expect(shootStraight(game, headOf(game))).toContain('hit')
-    expect(game.person.hit?.zone).toBe('head')
+  it('ist überall so kurz, dass man die Person ohne Fernglas sieht', () => {
+    for (const spot of SPOTS) {
+      expect(distanceOf(spot.height)).toBeLessThan(55)
+      expect(spot.height).toBeGreaterThan(WORLD.height / 9)
+    }
   })
 
-  it('trifft hinten tiefer, wenn man nicht höher hält', () => {
-    const straight = createGameAt(byDistance.at(-1)!)
-    shootStraight(straight, headOf(straight))
-    expect(straight.person.hit?.zone).not.toBe('head')
-
-    const higher = createGameAt(byDistance.at(-1)!)
-    shoot(higher, headOf(higher))
-    expect(higher.person.hit?.zone).toBe('head')
-  })
-
-  it('braucht für lange Schüsse mehr Zeit', () => {
+  it('braucht für weitere Schüsse mehr Zeit', () => {
     const [near, far] = [createGameAt(byDistance[0]), createGameAt(byDistance.at(-1)!)]
-    expect(flight(far)).toBeGreaterThan(flight(near) * 2)
-    expect(shoot(far, headOf(far), flight(near) * 2)).toEqual(['shot'])
+    expect(flight(far)).toBeGreaterThan(flight(near) * 1.5)
+    expect(shoot(far, headOf(far), flight(near) * 1.5)).toEqual(['shot'])
   })
 
-  it('schlägt auch neben der Person tiefer ein', () => {
-    const game = createGameAt(byDistance[0])
-    const aim = { x: 1200, y: 262 }
-    run(game, 0.7, { aim, fire: true })
-    expect(game.impacts).toHaveLength(1)
-    expect(game.impacts[0].y).toBeCloseTo(aim.y + dropAt(distanceOf(27)), 1)
-  })
-
-  it('schlägt am Turm dort ein, wo er steht, auch wenn man hoch oben hinzielt', () => {
-    const top = { x: 602, y: 330 }
+  it('zählt am Turm, wo er steht, auch wenn man hoch oben hinzielt', () => {
+    const top = { x: 965, y: 275 }
     expect(surfaceAt(top)).toBe('wood')
-    const metres = distanceOf(personHeight(504))
-    const aim = { x: top.x, y: top.y - dropAt(metres) }
-    expect(landingDistance(aim)).toBeCloseTo(metres)
-    expect(bulletAt(aim, metres).y).toBeCloseTo(top.y)
+    expect(landingDistance(top)).toBeCloseTo(distanceOf(personHeight(452)))
   })
 })
 
 describe('Einschlag', () => {
   it.each([
     ['sky', 'Himmel', 800, 50],
-    ['sky', 'Berg', 470, 200],
-    ['water', 'Fluss', 720, 420],
-    ['sand', 'Weg', 1000, 716],
-    ['grass', 'Wiese', 450, 540],
-    ['grass', 'Baumkrone', 60, 370],
-    ['stone', 'Felswand', 1000, 310],
-    ['wood', 'Scheune', 300, 730],
-    ['wood', 'Turm hinter dem Fluss', 1040, 162],
-    ['metal', 'Geländewagen', 1470, 690],
+    ['sky', 'Berg', 450, 190],
+    ['water', 'Fluss', 740, 440],
+    ['sand', 'Weg', 640, 760],
+    ['grass', 'Wiese', 980, 700],
+    ['grass', 'Baumkrone', 1575, 400],
+    ['wood', 'Scheune', 500, 400],
+    ['wood', 'Turm hinter dem Fluss', 965, 275],
+    ['wood', 'Haus hinter dem Fluss', 1200, 230],
+    ['metal', 'Fass', 566, 570],
   ] as const)('%s: %s', (surface, _name, x, y) => {
     expect(surfaceAt({ x, y })).toBe(surface)
   })
 
   it('geht unter der Brücke ins Wasser und auf der Brücke ins Holz', () => {
     expect(surfaceAt({ x: 900, y: deckY(900) })).toBe('wood')
-    expect(surfaceAt({ x: 912, y: deckY(900) + 34 })).toBe('water')
+    expect(surfaceAt({ x: 1100, y: deckY(1100) + 60 })).toBe('water')
   })
 })
 
@@ -242,7 +218,7 @@ function watchReaction(game: Game) {
   for (let t = hit!.age; t < reactionTime(hit!.reaction) + 0.5; t += STEP) {
     run(game, STEP)
     const pose = poseOf(game.person, game.time)
-    for (const p of pointsOf(pose)) expect(p.y).toBeLessThan(spot.y + 0.001 + spot.height * 0.02)
+    for (const p of pointsOf(pose)) expect(p.y).toBeLessThan(spot.ground(p.x) + 0.001 + spot.height * 0.02)
     expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.1)
     previous = pose
   }
@@ -321,26 +297,88 @@ describe('Treffer', () => {
   })
 
   const firsts = [['chest', 1], ['belly', 1], ['arm', 0], ['arm', 1], ['leg', 0], ['leg', 1]] as const
-  it.each(firsts)('nach %s (Seite %i) tötet nur der Kopf', (first, side) => {
+  it.each(firsts)('nach %s (Seite %i) tötet ein Kopftreffer sofort', (first, side) => {
     const killed = hitZone('head', 1, wound(first, side))
     watchReaction(killed)
     expectLying(killed)
     expect(killed.kills).toBe(1)
+  })
 
-    for (const zone of ZONES.filter((zone) => zone !== 'head')) {
-      const game = wound(first, side)
-      // Auch viele Treffer töten nicht. Arme können die Stelle verdecken, darum zählt nicht, welche es ist
-      for (let i = 0; i < 3; i++) {
-        shoot(game, pointOn(game, zone), flight(game) + 0.05)
-        expect(game.person.hit?.lethal).toBe(false)
-        watchReaction(game)
-        game.person.flight = null
-        run(game, 1.5)
-        expect(game.person.hit).toBeNull()
-        game.person.flight = null
+  /** Trifft genau diese Stelle. Der Arm liegt oft vor dem Körper, darum ohne Flug der Kugel. */
+  const strike = (game: Game, zone: Zone) => {
+    const hit = shootPerson(game.person, game.time, pointOn(game, zone))!
+    expect(hit.zone).toBe(zone)
+    return hit
+  }
+  /** Schiesst auf dieselbe Stelle, bis die Person stirbt. */
+  const shotsToKill = (zone: Zone) => {
+    const game = createGame(2)
+    for (let shots = 1; ; shots++) {
+      if (strike(game, zone).lethal) return shots
+      // Aufrecht, damit die Stelle nach jeder Verletzung wieder frei liegt
+      Object.assign(game.person, { hit: null, kneeling: null, rest: STANDING })
+    }
+  }
+
+  it.each([['head', 1], ['chest', 2], ['belly', 2], ['leg', 3], ['arm', 4]] as const)(
+    '%s tötet beim Treffer Nummer %i',
+    (zone, shots) => expect(shotsToKill(zone)).toBe(shots),
+  )
+
+  it('zählt den Schaden aller Stellen zusammen', () => {
+    const game = wound('leg')
+    expect(game.person.damage).toBe(34)
+    shoot(game, pointOn(game, 'chest'), flight(game) + 0.05)
+    expect(game.person.hit!.damage.before).toBe(34)
+    expect(game.person.damage).toBeGreaterThan(34)
+    expect(game.person.hit!.lethal).toBe(false)
+  })
+
+  it.each(SPOTS.map((_, i) => i))('fällt nach zu viel Schaden ohne Sprünge um und zählt als ausgeschaltet (Platz %i)', (i) => {
+    for (const direction of [1, -1] as const) {
+      for (const zone of ZONES.filter((zone) => zone !== 'head')) {
+        for (const low of [false, true]) {
+          const game = createGameAt(SPOTS[i], direction)
+          if (low) {
+            hitZone('leg', 1, game)
+            watchReaction(game)
+            game.person.flight = null
+            run(game, 1)
+          }
+          game.person.damage = MAX_DAMAGE - 1
+          shoot(game, pointOn(game, zone), flight(game) + 0.05)
+          watchReaction(game)
+          expectLying(game)
+          expect(game.kills).toBe(1)
+          expect(game.person.hit!.reaction).toBe(low ? 'collapseLow' : zone === 'chest' ? 'drop' : 'collapse')
+        }
       }
-      expect(game.kills).toBe(0)
-      expect(game.person.wounds).toHaveLength(4)
+    }
+  })
+
+  it('stirbt auch auf der Flucht am zweiten Treffer im Rumpf', () => {
+    const game = hitZone('belly')
+    while (speedOf(game.person) < game.person.spot.height * 0.3) run(game, STEP)
+    run(game, 0.5)
+    const { neck, hip } = poseOf(game.person, game.time)
+    shoot(game, { x: (neck.x + hip.x) / 2, y: (neck.y + hip.y) / 2 }, flight(game) + 0.05)
+    watchReaction(game)
+    expectLying(game)
+    run(game, 3)
+    expect(game.person).toMatchObject({ damage: 0, wounds: [], hit: null })
+  })
+
+  it('lässt genug Zeit, um Fliehende mit weiteren Körpertreffern zu töten', () => {
+    for (const spot of SPOTS) {
+      for (const zone of ['belly', 'leg', 'arm'] as const) {
+        const game = hitZone(zone, 1, createGameAt(spot))
+        while (game.kills === 0 && game.escapedFor === null) {
+          const canShoot = game.sinceShot > RELOAD_SECONDS + 0.8 && game.closeup === 0
+          if (!canShoot || game.person.hit) run(game, STEP)
+          else shoot(game, pointOn(game, zone), flight(game) + 0.05)
+        }
+        expect(game.kills).toBe(1)
+      }
     }
   })
 
@@ -421,24 +459,16 @@ describe('Flucht', () => {
     }
   })
 
-  it.each(['arm', 'leg'] as const)('trifft Fliehende (%s) nur mit Vorhalt', (zone) => {
-    const lead = (game: Game) => speedOf(game.person) * game.person.direction * flight(game)
+  it.each(['arm', 'leg'] as const)('trifft Fliehende (%s) auf diese Distanz ohne Vorhalt', (zone) => {
     const torso = (game: Game) => {
       const { neck, hip } = poseOf(game.person, game.time)
       return { x: (neck.x + hip.x) / 2, y: (neck.y + hip.y) / 2 }
     }
-    const leading = fleeing(zone)
-    run(leading, 1)
-    const target = torso(leading)
-    shoot(leading, { x: target.x + lead(leading), y: target.y }, flight(leading) + 0.05)
-    expect(leading.person.hit).toMatchObject({ lethal: false })
-    watchReaction(leading)
-
-    if (zone === 'leg') return
-    const direct = fleeing(zone)
-    run(direct, 1)
-    shoot(direct, torso(direct), flight(direct) + 0.05)
-    expect(direct.person.hit).toBeNull()
+    const game = fleeing(zone)
+    run(game, 1)
+    shoot(game, torso(game), flight(game) + 0.05)
+    expect(game.person.hit).toMatchObject({ lethal: false })
+    watchReaction(game)
   })
 
   it('hinter dem Gebüsch ist die Person geschützt', () => {
@@ -476,8 +506,9 @@ describe('Umhergehen', () => {
         for (const side of [-0.4, -0.2, 0, 0.2, 0.4]) {
           for (const up of [0.05, 0.25, 0.5, 0.75, 1]) {
             const point = { x: x + side * spot.height, y: y - up * spot.height }
-            expect(isCovered(point)).toBe(false)
-            expect(propAt(point)?.foot ?? 0).toBeLessThanOrEqual(y + 1)
+            expect(isCovered(point, depthOf(spot))).toBe(false)
+            // Nur das Geländer der Brücke darf vor ihr stehen
+            if (spot.ground !== deckY) expect(propAt(point)?.foot ?? 0).toBeLessThanOrEqual(y + 1)
           }
         }
       }
@@ -507,7 +538,7 @@ describe('Umhergehen', () => {
     }
   })
 
-  it('trifft in der Pause den Kopf, im Gehen nur mit Vorhalt', () => {
+  it('trifft in der Pause und im Gehen den Kopf, auf den man zielt', () => {
     for (const spot of SPOTS) {
       const standing = createGameAt(spot)
       untilWalking(standing)
@@ -515,17 +546,10 @@ describe('Umhergehen', () => {
       shoot(standing, headOf(standing), flight(standing) + 0.05)
       expect(standing.person.hit).toMatchObject({ zone: 'head' })
 
-      const direct = createGameAt(spot)
-      untilWalking(direct)
-      shoot(direct, headOf(direct), flight(direct) + 0.05)
-      expect(direct.person.hit).toBeNull()
-
-      const leading = createGameAt(spot)
-      untilWalking(leading)
-      const { x, y } = headOf(leading)
-      const lead = speedOf(leading.person) * leading.person.direction * flight(leading)
-      shoot(leading, { x: x + lead, y }, flight(leading) + 0.05)
-      expect(leading.person.hit).toMatchObject({ zone: 'head' })
+      const walking = createGameAt(spot)
+      untilWalking(walking)
+      shoot(walking, headOf(walking), flight(walking) + 0.05)
+      expect(walking.person.hit).toMatchObject({ zone: 'head' })
     }
   })
 
@@ -618,7 +642,7 @@ describe('Aufmerksamkeit', () => {
 
   it('bleibt bei einem sofort tödlichen Treffer und bei weiten Fehlschüssen aus', () => {
     const game = createGame(1)
-    missBy(game, 2.5, 2)
+    missBy(game, 2.5, RELOAD_SECONDS + 0.1)
     expect(game.person.flight).toBeNull()
     untilStanding(game)
     shoot(game, headOf(game), 3)
@@ -706,21 +730,46 @@ describe('Aufmerksamkeit', () => {
   })
 })
 
-describe('Zielfernrohr', () => {
-  it('vergrössert und geht wieder zurück', () => {
+describe('Anschlag', () => {
+  const middle = { x: 1200, y: 600 }
+
+  it('vergrössert nur wenig und zeigt danach wieder die ganze Szene', () => {
     const game = createNewGame(1)
-    expect(zoomOf(game)).toBe(BINOCULAR_ZOOM)
-    run(game, 0.5, { toggleScope: true })
-    expect(zoomOf(game)).toBeCloseTo(SCOPE_ZOOM)
-    run(game, 0.5, { toggleScope: true })
-    expect(zoomOf(game)).toBe(BINOCULAR_ZOOM)
+    expect(game.view).toEqual({ zoom: 1, left: 0, top: 0 })
+    step(game, { pointer: middle, fire: false, toggleAim: true })
+    for (let i = 0; i < 60; i++) step(game, { pointer: middle, fire: false, toggleAim: false })
+    expect(game.view.zoom).toBeCloseTo(AIM_ZOOM)
+    // Die Stelle unter dem Korn bleibt stehen
+    expect(toScene(game.view, middle).x).toBeCloseTo(middle.x)
+    expect(toScene(game.view, middle).y).toBeCloseTo(middle.y)
+    step(game, { pointer: middle, fire: false, toggleAim: true })
+    for (let i = 0; i < 60; i++) step(game, { pointer: middle, fire: false, toggleAim: false })
+    expect(game.view).toEqual({ zoom: 1, left: 0, top: 0 })
   })
 
-  it('braucht es zum Schiessen, mit dem Feldstecher geht es nicht', () => {
-    const game = createNewGame(1)
-    expect(shoot(game, SKY, 0.2)).toEqual([])
-    run(game, 0.5, { toggleScope: true })
-    expect(shoot(game, SKY, 0.2)).toEqual(['shot'])
+  it('trifft genau, aus der Hüfte streut der Schuss', () => {
+    const miss = (raise: number, seed: number) => {
+      const game = Object.assign(createNewGame(seed), { raise, aiming: raise === 1 })
+      const aim = toScene(game.view, middle)
+      step(game, { pointer: middle, fire: true, toggleAim: false })
+      return Math.hypot(game.bullet!.aim.x - aim.x, game.bullet!.aim.y - aim.y)
+    }
+    const seeds = Array.from({ length: 40 }, (_, i) => i)
+    expect(Math.max(...seeds.map((seed) => miss(1, seed)))).toBeCloseTo(0)
+    const spread = seeds.map((seed) => miss(0, seed))
+    expect(Math.max(...spread)).toBeLessThanOrEqual(HIP_SPREAD)
+    expect(Math.max(...spread)).toBeGreaterThan(HIP_SPREAD * 0.7)
+  })
+
+  it('folgt am Rand bis zum Ende der Szene, zeigt aber nie darüber hinaus', () => {
+    const view = createView()
+    const edge = { x: AIM_AREA.left, y: AIM_AREA.bottom }
+    updateView(view, AIM_ZOOM, middle, STEP)
+    const before = view.left
+    expect(before).toBeGreaterThan(100)
+    for (let i = 0; i < 240; i++) updateView(view, AIM_ZOOM, edge, STEP)
+    expect(view.left).toBe(0)
+    expect(view.top).toBeCloseTo(WORLD.height - WORLD.height / AIM_ZOOM)
   })
 
   it('kann jede Person und jedes Gebüsch anvisieren', () => {
@@ -733,45 +782,74 @@ describe('Zielfernrohr', () => {
   })
 })
 
-describe('Maus', () => {
-  /** Wo der Lauf nach der Bewegung hinzeigt, ohne Schwanken. */
-  const settle = (mouse: MouseAim, zoom: number, seconds = 1) => {
-    let aim = SKY
-    for (let t = 0; t < seconds; t += STEP) aim = mouse.read(0, zoom).aim
-    return aim
-  }
-
-  it('bewegt den Lauf im Zielfernrohr um die Vergrösserung feiner', () => {
-    for (const zoom of [BINOCULAR_ZOOM, SCOPE_ZOOM]) {
-      const mouse = new MouseAim()
-      const before = settle(mouse, zoom)
-      mouse.move(90, 0)
-      const after = settle(mouse, zoom)
-      expect(after.x - before.x).toBeCloseTo(90 / zoom)
-      expect(after.y).toBeCloseTo(before.y)
+describe('Gewehr', () => {
+  it('zeigt im Anschlag mit dem Korn genau auf den Zielpunkt', () => {
+    for (const pointer of [{ x: 800, y: 450 }, { x: 180, y: 700 }, { x: 1450, y: 240 }]) {
+      const game = createGame(1)
+      for (let i = 0; i < 120; i++) step(game, { pointer, fire: false, toggleAim: false })
+      const { front } = rifleOf(game)
+      expect(front.x).toBeCloseTo(pointer.x)
+      expect(front.y).toBeCloseTo(pointer.y)
     }
   })
 
-  it('schwankt nur mit Zielfernrohr', () => {
+  it('öffnet beim Nachladen den Verschluss und ist rechtzeitig wieder bereit', () => {
+    const closed = { lowered: 0, turned: 0, opened: 0, hand: 0 }
+    expect(reloadAt(0)).toEqual(closed)
+    expect(reloadAt((BOLT.back + BOLT.forward) / 2 + 0.05)).toMatchObject({ lowered: 1, turned: 1, opened: 1, hand: 1 })
+    expect(reloadAt(RELOAD_SECONDS)).toEqual(closed)
+    expect(reloadAt(Infinity)).toEqual(closed)
+  })
+
+  it('liegt in jeder Lage mit gültigen Punkten im Bild', () => {
+    for (const raise of [0, 0.5, 1]) {
+      for (const sinceShot of [0, 0.05, 0.5, 0.9, 1.2, 1.7, Infinity]) {
+        const { pieces } = rifleOf({ ...createNewGame(1), raise, sinceShot, drift: { x: 900, y: -900 } })
+        expect(pieces.length).toBeGreaterThan(50)
+        const points = pieces.flatMap((piece) => (piece.kind === 'limb' ? [piece.from, piece.to] : piece.points))
+        expect(points.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y))).toBe(true)
+      }
+    }
+  })
+})
+
+describe('Maus', () => {
+  /** Wo der Lauf nach der Bewegung hinzeigt, ohne Schwanken. */
+  const settle = (mouse: MouseAim, seconds = 1) => {
+    let pointer = SKY
+    for (let t = 0; t < seconds; t += STEP) pointer = mouse.read(0, 0).pointer
+    return pointer
+  }
+
+  it('bewegt den Lauf auf dem Bildschirm gleich weit wie die Hand', () => {
     const mouse = new MouseAim()
-    const spread = (zoom: number) => {
-      const xs = Array.from({ length: 1200 }, (_, i) => mouse.read(i * STEP, zoom).aim.x)
+    const before = settle(mouse)
+    mouse.move(90, 0)
+    const after = settle(mouse)
+    expect(after.x - before.x).toBeCloseTo(90)
+    expect(after.y).toBeCloseTo(before.y)
+  })
+
+  it('schwankt nur im Anschlag', () => {
+    const mouse = new MouseAim()
+    const spread = (raise: number) => {
+      const xs = Array.from({ length: 1200 }, (_, i) => mouse.read(i * STEP, raise).pointer.x)
       return Math.max(...xs) - Math.min(...xs)
     }
-    expect(spread(BINOCULAR_ZOOM)).toBe(0)
-    expect(spread(SCOPE_ZOOM)).toBeGreaterThan(1)
+    expect(spread(0)).toBe(0)
+    expect(spread(1)).toBeGreaterThan(6)
   })
 
   it('meldet jeden Klick genau einmal', () => {
     const mouse = new MouseAim()
     mouse.pressTrigger()
-    mouse.pressScope()
-    expect(mouse.read(0, 1)).toMatchObject({ fire: true, toggleScope: true })
-    expect(mouse.read(0, 1)).toMatchObject({ fire: false, toggleScope: false })
+    mouse.pressAim()
+    expect(mouse.read(0, 1)).toMatchObject({ fire: true, toggleAim: true })
+    expect(mouse.read(0, 1)).toMatchObject({ fire: false, toggleAim: false })
   })
 
-  it('schwankt im Zielfernrohr höchstens um etwa einen Kopf', () => {
-    const smallestHead = Math.min(...SPOTS.map((spot) => spot.height)) * 0.075
+  it('schwankt im Anschlag höchstens um etwa einen Kopf', () => {
+    const smallestHead = Math.min(...SPOTS.map((spot) => spot.height)) * HEAD_RADIUS * AIM_ZOOM
     for (let t = 0; t < 60; t += 0.05) {
       expect(Math.hypot(sway(t).x, sway(t).y)).toBeLessThan(smallestHead * 1.5)
     }

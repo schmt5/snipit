@@ -53,8 +53,8 @@ function Controls(state: RemoteState) {
         muted
         playsInline
       />
-      <button type="button" onPointerDown={() => remote.toggleScope()}>
-        Zielfernrohr
+      <button type="button" onPointerDown={() => remote.toggleAim()}>
+        Zielen
       </button>
       <section>
         <div className="screen" aria-hidden="true">

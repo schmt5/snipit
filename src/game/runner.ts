@@ -3,7 +3,7 @@ import { PhoneAim, SCREEN_WIDTH_CM } from '../phone/phoneAim.ts'
 import { loadSettings } from '../phone/settingsStorage.ts'
 import { MouseAim } from './aimSource.ts'
 import { drawGame } from './draw.ts'
-import { createGame, STEP, step, timeScale, zoomOf } from './game.ts'
+import { createGame, easeRaise, STEP, step, timeScale } from './game.ts'
 import { WORLD } from './terrain.ts'
 import { Sound } from './sound.ts'
 
@@ -67,8 +67,8 @@ export class GameRunner {
       this.updatePhoneState(now)
       this.phone.sceneWidthCm = (canvas.clientWidth / screen.width) * SCREEN_WIDTH_CM
       while (pending >= STEP) {
-        const { time, breath } = this.game
-        const input = this.source().read(time, zoomOf(this.game), breath.sway)
+        const { time, breath, raise } = this.game
+        const input = this.source().read(time, easeRaise(raise), breath.sway)
         input.holdBreath = this.breathPressed && this.phoneState === 'missing'
         for (const event of step(this.game, input)) this.sound.play(event)
         pending -= STEP
@@ -106,7 +106,7 @@ export class GameRunner {
       if (!this.playing) return
       if (document.pointerLockElement !== canvas) this.lockPointer()
       // Auf dem Mac ist Ctrl+Klick ein Rechtsklick
-      if (event.button === 2 || (event.button === 0 && event.ctrlKey)) this.source().pressScope()
+      if (event.button === 2 || (event.button === 0 && event.ctrlKey)) this.source().pressAim()
       else if (event.button === 0) this.source().pressTrigger()
     }
     canvas.addEventListener('mousemove', onMove, { signal })
@@ -134,7 +134,7 @@ export class GameRunner {
     return listenToPhone((message) => {
       this.phoneSeen = performance.now()
       if (message.type === 'sight') this.sightSeen = this.phoneSeen
-      const isButton = message.type === 'fire' || message.type === 'scope'
+      const isButton = message.type === 'fire' || message.type === 'raise'
       if (this.playing || !isButton) this.phone.receive(message)
     })
   }

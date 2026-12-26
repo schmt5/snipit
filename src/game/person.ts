@@ -26,11 +26,18 @@ export interface Wound {
   at: number
 }
 
+/** So viel Schaden erträgt eine Person, dann stirbt sie. */
+export const MAX_DAMAGE = 100
+/** Schaden je Treffer: Der Kopf tötet sofort, der Rumpf beim zweiten Mal, Beine beim dritten, Arme beim vierten. */
+const DAMAGE: Record<Zone, number> = { head: MAX_DAMAGE, chest: 50, belly: 50, leg: 34, arm: 25 }
+
 /** Laufende Reaktion auf einen Treffer. */
 export interface Hit {
   zone: Zone
   reaction: Reaction
   lethal: boolean
+  /** Schaden vor und nach diesem Treffer. */
+  damage: { before: number; after: number }
   wound: Wound
   point: Point
   /** Haltung im Moment des Treffers. */
@@ -62,6 +69,8 @@ export interface Person {
   /** Bein, auf dem die verletzte Person kniet, `null` solange sie steht. */
   kneeling: number | null
   wounds: Wound[]
+  /** Schaden aus allen Treffern zusammen, höchstens `MAX_DAMAGE`. */
+  damage: number
   hit: Hit | null
   flight: Flight | null
   /** Ruhiges Umhergehen, `null` sobald sie etwas bemerkt hat. */
@@ -81,6 +90,7 @@ export const createPerson = (spot: Spot, direction: 1 | -1, random: () => number
   restSince: -Infinity,
   kneeling: null,
   wounds: [],
+  damage: 0,
   hit: null,
   flight: null,
   stroll: nextStroll(0, direction * towardsCover(spot), random),
@@ -256,9 +266,11 @@ function placeOf(pose: Pose, height: number, point: Point): Place | null {
   return null
 }
 
-function reactionTo(zone: Zone, low: boolean): Reaction {
-  if (!low) return zone
-  return zone === 'head' ? 'headLow' : 'woundLow'
+function reactionTo(zone: Zone, low: boolean, lethal: boolean): Reaction {
+  if (zone === 'head') return low ? 'headLow' : 'head'
+  if (!lethal) return low ? 'woundLow' : zone
+  if (low) return 'collapseLow'
+  return zone === 'chest' ? 'drop' : 'collapse'
 }
 
 /** Trifft der Schuss, beginnt die Reaktion darauf. */
@@ -275,13 +287,16 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
     person.direction = opposite(person.direction)
   }
   const wound = { ...where, at: time }
+  const damage = { before: person.damage, after: Math.min(MAX_DAMAGE, person.damage + DAMAGE[zone]) }
+  person.damage = damage.after
+  const lethal = damage.after === MAX_DAMAGE
   const hit: Hit = {
     zone,
-    // Alles andere verletzt nur, egal wie oft
-    lethal: zone === 'head',
+    lethal,
+    damage,
     wound,
     point,
-    reaction: reactionTo(zone, kneeling !== null),
+    reaction: reactionTo(zone, kneeling !== null, lethal),
     start,
     swap: {
       arms: zone === 'arm' && place.side === 0,

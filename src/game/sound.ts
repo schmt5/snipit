@@ -1,4 +1,5 @@
 import type { GameEvent } from './game.ts'
+import { BOLT } from './rifle.ts'
 
 /** Alle Töne werden berechnet, es gibt keine Tondateien. */
 type Audio = BaseAudioContext
@@ -56,8 +57,10 @@ export function playShot(audio: Audio, out: AudioNode, at: number): void {
   }
 }
 
+/** Verschluss öffnen, Patrone einlegen, wieder schliessen. */
 export function playBolt(audio: Audio, out: AudioNode, at: number): void {
-  for (const [delay, frequency, peak] of [[0.62, 2100, 0.9], [0.74, 1500, 0.8], [1.02, 1700, 0.8], [1.13, 2600, 1]]) {
+  const { up, back, insert, forward, down } = BOLT
+  for (const [delay, frequency, peak] of [[up, 2100, 0.8], [back, 1500, 0.8], [back + 0.1, 1100, 0.9], [insert, 3100, 0.5], [forward, 1700, 0.8], [forward + 0.1, 1250, 0.9], [down, 2600, 1]]) {
     burst(audio, out, at + delay, peak, 0.05, filter(audio, 'bandpass', frequency, 3))
   }
 }

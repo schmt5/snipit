@@ -16,7 +16,8 @@ export type PhoneMessage =
   /** Die Kamera zeigt auf die Mitte des Bildschirms. */
   | { type: 'center'; direction: Direction }
   | { type: 'fire'; direction: Direction }
-  | { type: 'scope' }
+  /** Gewehr in den Anschlag nehmen oder absetzen. */
+  | { type: 'raise' }
 
 /** Name des Ereignisses auf der Verbindung des Entwicklungsservers. */
 export const PHONE_EVENT = 'vierpunkt:handy'

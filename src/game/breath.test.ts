@@ -18,7 +18,7 @@ describe('Atem anhalten', () => {
     expect(breath.sway).toBeLessThan(0.12)
   })
 
-  it('geht nur durch das Zielfernrohr und endet, wenn man es absetzt', () => {
+  it('geht nur im Anschlag und endet, wenn man das Gewehr absetzt', () => {
     const breath = createBreath()
     expect(run(breath, 1, true, false)).toEqual([])
     expect(run(breath, 0.1, true)).toEqual(['inhale'])

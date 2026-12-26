@@ -1,6 +1,6 @@
 import { INK, mix, shade, type Pen } from './pen.ts'
 import { drawShadow } from './plants.ts'
-import type { Point } from './shapes.ts'
+import { curve, type Point } from './shapes.ts'
 
 type Random = () => number
 
@@ -399,74 +399,70 @@ export function drawFence(pen: Pen, posts: Point[], scale: number, random: Rando
   }
 }
 
-const OLIVE_PAINT = '#6f7048'
-const CANVAS_TOP = '#8d865c'
-
-/** Geländewagen: Front auf `b = 0`, Fahrerseite auf `a = 0`. */
-export function drawJeep(pen: Pen, at: Project): void {
-  const [width, length] = [1.7, 4]
-  const front: Wall = (s, c) => at(s, 0, c)
+/** Zweirädriger Karren mit Heu, die Deichsel liegt vorne am Boden. */
+export function drawCart(pen: Pen, at: Project, random: Random): void {
+  const [width, length, floor] = [1.5, 2.6, 0.75]
+  const scale = at(0, 0, 0).y - at(0, 0, 1).y
   const side: Wall = (s, c) => at(0, s, c)
-  const disc = (wall: Wall, s: number, c: number, radius: number) =>
-    Array.from({ length: 24 }, (_, i) => wall(s + Math.cos(i * 0.2618) * radius, c + Math.sin(i * 0.2618) * radius))
-
-  pen.fill([[at(-0.35, -0.3, 0), at(width + 0.1, -0.3, 0), at(width, length, 0), at(-0.35, length + 0.2, 0)]], '#4d4a2477')
-  // Räder, vorne von der Stirnseite aus auch in der Tiefe
-  for (const s of [0, width - 0.3]) pen.draw(rect((a, c) => at(a, 0.35, c), s, s + 0.3, 0, 0.65), '#2f2b27')
-  pen.draw([side(0, 0.42), side(length, 0.42), side(length, 1.1), side(1.35, 1.1), side(1.25, 1.08), side(0, 1)], shade(OLIVE_PAINT, -0.16))
-  pen.draw(rect(front, 0, width, 0.42, 1), OLIVE_PAINT)
-  pen.draw([at(0, 0, 1), at(width, 0, 1), at(width, 1.3, 1.1), at(0, 1.3, 1.1)], shade(OLIVE_PAINT, 0.2))
-  pen.line([[at(width / 2, 0, 1), at(width / 2, 1.3, 1.1)]], pen.ink * 0.5, mix(OLIVE_PAINT, INK, 0.5))
-
-  // Kühlergrill, Scheinwerfer, Stossstange
-  pen.draw(rect(front, 0.45, 1.25, 0.52, 0.92), shade(OLIVE_PAINT, -0.12))
-  pen.fill(Array.from({ length: 7 }, (_, i) => rect(front, 0.5 + i * 0.105, 0.555 + i * 0.105, 0.56, 0.88)), HOLE)
-  for (const s of [0.22, width - 0.22]) {
-    pen.draw(disc(front, s, 0.76, 0.13), shade(OLIVE_PAINT, -0.3))
-    pen.draw(disc(front, s, 0.76, 0.095), '#e9e3c4')
+  const front: Wall = (s, c) => at(s, 0, c)
+  const wheel = (a: number) => {
+    const [middle, radius] = [1.4, 0.62]
+    const rim = (r: number, turn = 0) =>
+      Array.from({ length: 24 }, (_, i) => at(a, middle + Math.cos(i * 0.2618 + turn) * r, radius + Math.sin(i * 0.2618 + turn) * r))
+    pen.line([rim(radius)], 0.13 * scale, INK, { closed: true })
+    pen.line([rim(radius)], 0.09 * scale, DARK_WOOD, { closed: true })
+    for (let i = 0; i < 12; i += 2) plank(pen, at(a, middle, radius), rim(radius * 0.92)[i * 2], 0.06 * scale, WOOD)
+    pen.draw(rim(0.13), shade(DARK_WOOD, 0.15))
   }
-  pen.draw(rect((s, c) => at(s, -0.12, c), -0.08, width + 0.08, 0.38, 0.54), shade(OLIVE_PAINT, -0.25))
+  pen.fill([[at(-0.3, -0.2, 0), at(width + 0.2, -0.2, 0), at(width, length, 0), at(-0.3, length + 0.2, 0)]], '#4d4a2466')
+  wheel(width + 0.1)
+  for (const a of [0.4, width - 0.4]) plank(pen, at(a, 0.1, floor), at(a, -1.7, 0.06), 0.1 * scale)
 
-  // Scheibe, Plane und Tür
-  const roof = 1.86
-  pen.draw([at(0, 1.3, 1.1), at(width, 1.3, 1.1), at(width, 1.5, roof), at(0, 1.5, roof)], shade(OLIVE_PAINT, -0.05))
-  for (const s of [0.1, 0.9]) {
-    pen.draw([at(s, 1.33, 1.2), at(s + 0.7, 1.33, 1.2), at(s + 0.7, 1.47, 1.76), at(s, 1.47, 1.76)], '#a9bdb8')
-    pen.fill([[at(s + 0.15, 1.34, 1.22), at(s + 0.3, 1.34, 1.22), at(s + 0.5, 1.47, 1.74), at(s + 0.35, 1.47, 1.74)]], '#d7e2d9')
+  // Heu als Haufen hinter den Seitenbrettern
+  const hay = '#c9a94f'
+  const heap = curve([side(0.1, floor + 0.4), side(0.35, 1.7), side(1, 2.05), side(1.8, 1.98), side(2.4, 1.6), side(2.55, floor + 0.4)].map(({ x, y }, i) => ({
+    x: x + (at(width / 2, 0, 0).x - at(0, 0, 0).x) * (i < 3 ? 0.9 : 0.3),
+    y: y + (random() - 0.5) * 0.12 * scale,
+  })))
+  pen.draw([...heap, side(2.55, floor), front(width, floor)], hay)
+  const box = { left: Math.min(...heap.map((p) => p.x)), right: Math.max(...heap.map((p) => p.x)) }
+  for (const [color, count] of [[shade(hay, -0.3), 40], [shade(hay, 0.35), 46]] as const) {
+    const straws = Array.from({ length: count }, () => {
+      const t = 0.12 + random() * 0.76
+      const top = heap[Math.round(t * (heap.length - 1))]
+      const x = Math.min(box.right, Math.max(box.left, top.x + (random() - 0.5) * 0.2 * scale))
+      const y = top.y + random() * 0.9 * scale
+      return [{ x, y }, { x: x + (random() - 0.5) * 0.4 * scale, y: y + (0.05 + random() * 0.14) * scale }]
+    })
+    pen.line(straws, pen.ink * 0.6, color)
   }
-  pen.draw([side(1.3, 1.1), side(length, 1.1), side(length + 0.02, roof - 0.04), side(1.5, roof)], shade(CANVAS_TOP, -0.14))
-  pen.draw([at(0, 1.5, roof), at(width, 1.5, roof), at(width, length, roof - 0.02), at(0, length, roof - 0.04)], shade(CANVAS_TOP, 0.15))
-  pen.line([2.35, 3.1, 3.8].map((s) => [side(s, 1.1), side(s, roof), at(width, s, roof)]), pen.ink * 0.55, mix(CANVAS_TOP, INK, 0.5))
-  pen.draw([side(1.42, 1.16), side(2.2, 1.16), side(2.2, 1.72), side(1.58, 1.72)], '#8fa5a2')
-  pen.line([[side(1.38, 0.5), side(1.38, 1.1), side(2.28, 1.1), side(2.28, 0.5)]], pen.ink * 0.6, INK)
-  pen.fill([rect(side, 2.05, 2.2, 0.92, 0.97)], INK)
 
-  for (const s of [0.72, 3.2]) {
-    pen.fill([[...disc(side, s, 0.42, 0.5)]], HOLE)
-    const wheel: Wall = (b, c) => at(-0.06, b, c)
-    pen.draw(disc(wheel, s, 0.38, 0.4), '#37322d')
-    pen.line([disc(wheel, s, 0.38, 0.31)], pen.ink * 0.5, '#5d564c', { closed: true })
-    pen.draw(disc(wheel, s, 0.38, 0.21), shade(OLIVE_PAINT, 0.05))
-    pen.draw(disc(wheel, s, 0.38, 0.07), shade(OLIVE_PAINT, -0.3))
+  boards(pen, front, { from: 0, to: width, bottom: floor, top: () => floor + 0.5, width: 0.3 }, random)
+  for (const [low, high] of [[0, 0.24], [0.28, 0.52]]) {
+    boards(pen, side, { from: 0, to: length, bottom: floor + low, top: () => floor + high, color: shade(WOOD, -0.14), width: 1.3 }, random)
   }
+  for (const s of [0.06, length / 2, length - 0.06]) plank(pen, side(s, floor - 0.12), side(s, floor + 0.7), 0.1 * scale)
+  wheel(-0.12)
 }
 
-/** Holzbrücke. Gibt das vordere Geländer nicht mit, weil es vor der Person liegt. */
-export function drawBridge(pen: Pen, [left, right]: number[], deckY: (x: number) => number, random: Random): void {
-  const edge = (x: number, side: number) => ({ x: x + side * 9, y: deckY(x) + side * 7 })
+/** Holzbrücke. Gibt das vordere Geländer nicht mit, weil es vor der Person liegt. `scale` ist die Grösse eines Meters. */
+export function drawBridge(pen: Pen, [left, right]: number[], deckY: DeckY, scale: number, random: Random): void {
+  const edge = (x: number, side: number) => bridgeEdge(x, side, deckY, scale)
   // Pfähle im Wasser
-  for (let i = 1; i < 7; i++) {
-    const x = left + ((right - left) * i) / 7
+  const piles = 6
+  for (let i = 1; i < piles; i++) {
+    const x = left + ((right - left) * i) / piles
     for (const side of [-1, 1]) {
       const top = edge(x, side)
-      const foot = { x: top.x, y: top.y + 30 }
-      pen.fill([[{ x: foot.x - 9, y: foot.y }, { x: foot.x, y: foot.y - 1.6 }, { x: foot.x + 10, y: foot.y }, { x: foot.x, y: foot.y + 1.8 }]], '#4f6d6c88', { smooth: true })
-      plank(pen, foot, top, 4, side < 0 ? shade(DARK_WOOD, -0.35) : DARK_WOOD)
+      const foot = { x: top.x, y: top.y + 0.95 * scale }
+      const ripple = 0.34 * scale
+      pen.fill([[{ x: foot.x - ripple, y: foot.y }, { x: foot.x, y: foot.y - ripple * 0.18 }, { x: foot.x + ripple * 1.1, y: foot.y }, { x: foot.x, y: foot.y + ripple * 0.2 }]], '#4f6d6c88', { smooth: true })
+      plank(pen, foot, top, 0.2 * scale, side < 0 ? shade(DARK_WOOD, -0.35) : DARK_WOOD)
     }
-    plank(pen, { x: edge(x, -1).x, y: edge(x, -1).y + 18 }, { x: edge(x, 1).x, y: edge(x, 1).y + 8 }, 2, shade(DARK_WOOD, -0.2))
+    plank(pen, { x: edge(x, -1).x, y: edge(x, -1).y + 0.75 * scale }, { x: edge(x, 1).x, y: edge(x, 1).y + 0.3 * scale }, 0.1 * scale, shade(DARK_WOOD, -0.2))
   }
-  drawRail(pen, left, right, (x) => edge(x, -1), shade(WOOD, -0.12))
-  const count = 52
+  drawRail(pen, left, right, (x) => edge(x, -1), scale, shade(WOOD, -0.12))
+  const count = 58
   const step = (right - left) / count
   for (let i = 0; i < count; i++) {
     const x = left + i * step
@@ -475,20 +471,28 @@ export function drawBridge(pen: Pen, [left, right]: number[], deckY: (x: number)
     pen.line([board], pen.ink * 0.4, mix(WOOD, INK, 0.6), { closed: true })
   }
   const near = Array.from({ length: 25 }, (_, i) => edge(left + ((right - left) * i) / 24, 1))
-  pen.draw([...near, ...near.map(({ x, y }) => ({ x, y: y + 4.5 })).reverse()], DARK_WOOD)
+  pen.draw([...near, ...near.map(({ x, y }) => ({ x, y: y + 0.18 * scale })).reverse()], DARK_WOOD)
 }
 
-export const drawBridgeRail = (pen: Pen, [left, right]: number[], deckY: (x: number) => number): void =>
-  drawRail(pen, left, right, (x) => ({ x: x + 9, y: deckY(x) + 7 }), WOOD)
+type DeckY = (x: number) => number
 
-function drawRail(pen: Pen, left: number, right: number, edge: (x: number) => Point, color: string): void {
-  const spans = 10
+/** Hinterer (-1) oder vorderer (1) Rand der Brücke. */
+const bridgeEdge = (x: number, side: number, deckY: DeckY, scale: number): Point => ({
+  x: x + side * 0.16 * scale,
+  y: deckY(x) + side * 0.2 * scale,
+})
+
+export const drawBridgeRail = (pen: Pen, [left, right]: number[], deckY: DeckY, scale: number): void =>
+  drawRail(pen, left, right, (x) => bridgeEdge(x, 1, deckY, scale), scale, WOOD)
+
+function drawRail(pen: Pen, left: number, right: number, edge: (x: number) => Point, scale: number, color: string): void {
+  const spans = 9
   const posts = Array.from({ length: spans + 1 }, (_, i) => edge(left + ((right - left) * i) / spans))
   for (let i = 0; i < spans; i++) {
-    for (const level of [8, 16]) {
-      const up = ({ x, y }: Point) => ({ x, y: y - level })
-      plank(pen, up(posts[i]), up(posts[i + 1]), 2, color)
+    for (const level of [0.4, 0.78]) {
+      const up = ({ x, y }: Point) => ({ x, y: y - level * scale })
+      plank(pen, up(posts[i]), up(posts[i + 1]), 0.075 * scale, color)
     }
   }
-  for (const { x, y } of posts) plank(pen, { x, y: y + 3 }, { x, y: y - 18 }, 2.8, shade(color, -0.2))
+  for (const { x, y } of posts) plank(pen, { x, y: y + 0.12 * scale }, { x, y: y - 0.86 * scale }, 0.11 * scale, shade(color, -0.2))
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SCOPE_ZOOM, STEP } from '../game/game.ts'
+import { STEP } from '../game/game.ts'
 import { AIM_AREA, WORLD, type Point } from '../game/terrain.ts'
 import type { Vec3 } from '../rig/geometry.ts'
 import type { Direction } from './orientation.ts'
@@ -10,10 +10,10 @@ const CENTER = { x: WORLD.width / 2, y: WORLD.height / 2 }
 /** 1 cm auf dem Bildschirm. */
 const CM = WORLD.width / 30
 
-function settle(aim: PhoneAim, zoom = 1, steps = 240) {
-  let input = aim.read(0, zoom)
-  for (let i = 1; i < steps; i++) input = aim.read(0, zoom)
-  return input.aim
+function settle(aim: PhoneAim, raise = 0, steps = 240) {
+  let input = aim.read(0, raise)
+  for (let i = 1; i < steps; i++) input = aim.read(0, raise)
+  return input.pointer
 }
 
 let clock = 0
@@ -57,14 +57,13 @@ describe('PhoneAim ohne Farbpunkte', () => {
     expect(settle(aim)).toEqual({ x: AIM_AREA.right, y: AIM_AREA.bottom })
   })
 
-  it('dämpft im Zielfernrohr und kehrt danach zur Richtung des Handys zurück', () => {
+  it('folgt dem Handy im Anschlag genau so weit wie an der Hüfte', () => {
     const aim = centered()
-    settle(aim)
-    settle(aim, SCOPE_ZOOM)
+    settle(aim, 1)
     aim.receive(aimed({ yaw: 4, pitch: 0 }))
     const full = 60 * Math.tan((4 * Math.PI) / 180) * CM
-    expect(settle(aim, SCOPE_ZOOM).x).toBeCloseTo(CENTER.x + full / 4, 0)
     expect(settle(aim, 1).x).toBeCloseTo(CENTER.x + full, 0)
+    expect(settle(aim, 0).x).toBeCloseTo(CENTER.x + full, 0)
   })
 
   it('schiesst in die Richtung von vor dem Tippen', () => {
@@ -72,11 +71,11 @@ describe('PhoneAim ohne Farbpunkte', () => {
     aim.receive(aimed({ yaw: 2, pitch: -3 }))
     settle(aim)
     aim.receive({ type: 'fire', direction: { yaw: 0, pitch: 0 } })
-    const shot = aim.read(0, 1)
+    const shot = aim.read(0, 0)
     expect(shot.fire).toBe(true)
-    expect(shot.aim.x).toBeCloseTo(CENTER.x)
-    expect(shot.aim.y).toBeCloseTo(CENTER.y)
-    expect(aim.read(0, 1).fire).toBe(false)
+    expect(shot.pointer.x).toBeCloseTo(CENTER.x)
+    expect(shot.pointer.y).toBeCloseTo(CENTER.y)
+    expect(aim.read(0, 0).fire).toBe(false)
   })
 })
 
@@ -89,7 +88,8 @@ class Hand {
   delay = 0.1
   position: Vec3 = { x: 4, y: -75, z: 8 }
   target: Point = { ...CENTER }
-  zoom = 2
+  /** Gewehr an der Hüfte (0) oder im Anschlag (1). */
+  raise = 0
   /** Das Gyroskop läuft davon, in Grad pro Sekunde. */
   drift = 0
   camera = true
@@ -153,7 +153,7 @@ class Hand {
       })
     }
     while (this.arriving.length > 0 && this.arriving[0].step <= this.step) this.arriving.shift()!.send()
-    return this.aim.read(0, this.zoom).aim
+    return this.aim.read(0, this.raise).pointer
   }
 }
 
@@ -214,19 +214,14 @@ describe('PhoneAim mit Farbpunkten', () => {
     expect(later).toBeLessThan(first / 3)
   })
 
-  it('hält im Zielfernrohr still, wenn sich nur die Hand verschiebt', () => {
+  it('findet auch im Anschlag zurück, wenn sich die Hand verschiebt', () => {
     const hand = new Hand()
+    hand.raise = 1
     hand.move(1, RIGHT)
-    hand.zoom = SCOPE_ZOOM
-    const before = hand.move(0.5)
     // Gleiche Richtung von einem Ort 3 cm daneben: Das Handy zeigt 3 cm weiter rechts
     const { x, y, z } = hand.position
-    const beside = { x: RIGHT.x + 3 * CM, y: RIGHT.y }
-    const scoped = hand.move(1, beside, { x: x + 3, y, z })
-    expect(Math.hypot(scoped.x - before.x, scoped.y - before.y)).toBeLessThan(2)
-
-    hand.zoom = 2
-    expect(hand.error(hand.move(1.5))).toBeLessThan(6)
+    hand.move(0.5, { x: RIGHT.x + 3 * CM, y: RIGHT.y }, { x: x + 3, y, z })
+    expect(hand.error(hand.move(3))).toBeLessThan(6)
   })
 
   it('beginnt neu, wenn die Seite auf dem Handy neu geladen wurde', () => {

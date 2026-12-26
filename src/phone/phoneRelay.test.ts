@@ -45,7 +45,7 @@ it('reicht Nachrichten in der richtigen Reihenfolge weiter, aber nicht an den Ab
   const messages: PhoneMessage[] = [
     { type: 'aim', time: 12, direction: { yaw: 1.25, pitch: -2 } },
     { type: 'fire', direction: { yaw: 1.2, pitch: -2 } },
-    { type: 'scope' },
+    { type: 'raise' },
   ]
   messages.forEach(phone.send)
   await expect.poll(() => laptop.received).toEqual(messages)

@@ -1,5 +1,5 @@
 import type { AimSource } from '../game/aimSource.ts'
-import { scopeAmount, STEP, type Input } from '../game/game.ts'
+import { STEP, type Input } from '../game/game.ts'
 import { toAimArea, WORLD, type Point } from '../game/terrain.ts'
 import type { PhoneMessage } from './messages.ts'
 import type { Direction } from './orientation.ts'
@@ -12,19 +12,18 @@ const CENTER: Point = { x: WORLD.width / 2, y: WORLD.height / 2 }
 /** Glättet Zittern und ungleichmässig eintreffende Daten. In Sekunden. */
 const LAG = 0.035
 /**
- * Sekunden, in denen das Fadenkreuz dorthin wandert, wohin das Handy zeigt: nach dem Zielfernrohr und wenn
- * die Farbpunkte eine Abweichung zeigen.
+ * Sekunden, in denen das Korn dorthin wandert, wohin das Handy zeigt, wenn die Farbpunkte eine Abweichung
+ * zeigen. Im Anschlag langsamer, sonst wäre das Rauschen der Kamera zu sehen.
  */
 const RETURN = 0.15
+const RETURN_AIMING = 0.6
 
 export interface PhoneAimSettings {
   /** Vom Handy bis zum Bildschirm. Gilt nur, bis das Handy die Farbpunkte zum ersten Mal sieht. */
   distanceCm: number
-  /** So viel langsamer bewegt sich der Zielpunkt im Zielfernrohr. */
-  scopeDamping: number
 }
 
-export const DEFAULT_SETTINGS: PhoneAimSettings = { distanceCm: 60, scopeDamping: 4 }
+export const DEFAULT_SETTINGS: PhoneAimSettings = { distanceCm: 60 }
 
 /** Macht aus den Nachrichten des Handys einen Zielpunkt. Kennt weder Browser noch Verbindung. */
 export class PhoneAim implements AimSource {
@@ -39,7 +38,7 @@ export class PhoneAim implements AimSource {
   private barrel: Point = { ...CENTER }
   private shot: Direction | null = null
   private fire = false
-  private toggleScope = false
+  private toggleAim = false
 
   constructor(settings = DEFAULT_SETTINGS) {
     this.settings = settings
@@ -61,8 +60,8 @@ export class PhoneAim implements AimSource {
         this.fire = true
         this.shot = message.direction
         break
-      case 'scope':
-        this.toggleScope = !this.toggleScope
+      case 'raise':
+        this.pressAim()
     }
   }
 
@@ -71,41 +70,38 @@ export class PhoneAim implements AimSource {
     this.fire = true
   }
 
-  pressScope(): void {
-    this.toggleScope = !this.toggleScope
+  pressAim(): void {
+    this.toggleAim = !this.toggleAim
   }
 
-  read(_seconds: number, zoom: number): Input {
-    const scoped = scopeAmount(zoom)
-    const gain = this.settings.scopeDamping ** -scoped
+  read(_seconds: number, raise: number): Input {
     this.pointer.assumedReach = (this.settings.distanceCm * WORLD.width) / this.sceneWidthCm
     const pointed = this.pointAt(this.direction)
     const turnedFrom = this.pointAt(this.before)
     this.before = this.direction
 
-    // Drehungen wirken sofort, im Zielfernrohr gedämpft. Verschiebt sich die Hand, merken das nur die
-    // Farbpunkte. Das gleicht sich ohne Zielfernrohr weich aus. Im Zielfernrohr stört es beim Halten
-    const back = (1 - scoped) * (1 - Math.exp(-STEP / RETURN))
-    this.hand.x += (pointed.x - turnedFrom.x) * gain
-    this.hand.y += (pointed.y - turnedFrom.y) * gain
+    // Drehungen wirken sofort und immer gleich stark: Das Korn liegt dort, wohin das Handy zeigt. Verschiebt
+    // sich die Hand, merken das nur die Farbpunkte. Das gleicht sich weich aus
+    const back = 1 - Math.exp(-STEP / (RETURN + (RETURN_AIMING - RETURN) * raise))
+    this.hand.x += pointed.x - turnedFrom.x
+    this.hand.y += pointed.y - turnedFrom.y
     this.hand.x += (pointed.x - this.hand.x) * back
     this.hand.y += (pointed.y - this.hand.y) * back
-    if (scoped > 0) this.hand = toAimArea(this.hand)
 
     const follow = 1 - Math.exp(-STEP / LAG)
     this.barrel.x += (this.hand.x - this.barrel.x) * follow
     this.barrel.y += (this.hand.y - this.barrel.y) * follow
 
-    const aim = { ...this.barrel }
+    const pointer = { ...this.barrel }
     if (this.shot) {
       const shot = this.pointAt(this.shot)
-      aim.x = this.hand.x + (shot.x - pointed.x) * gain
-      aim.y = this.hand.y + (shot.y - pointed.y) * gain
+      pointer.x = this.hand.x + shot.x - pointed.x
+      pointer.y = this.hand.y + shot.y - pointed.y
     }
-    const input = { aim: toAimArea(aim), fire: this.fire, toggleScope: this.toggleScope }
+    const input = { pointer: toAimArea(pointer), fire: this.fire, toggleAim: this.toggleAim }
     this.shot = null
     this.fire = false
-    this.toggleScope = false
+    this.toggleAim = false
     return input
   }
 

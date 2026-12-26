@@ -1,15 +1,21 @@
-import { curve, ribbon, type Point } from './shapes.ts'
+import { ribbon, curve, type Point } from './shapes.ts'
 
 export type { Point } from './shapes.ts'
 
-/** Einheiten der Szene. In einfacher Vergrösserung füllt sie genau den Bildschirm. */
+/** Einheiten der Szene. Ohne zu zielen füllt sie genau den Bildschirm. */
 export const WORLD = { width: 1600, height: 900 }
 
-/** So weit reicht die Landschaft über die Szene hinaus, damit nie ein Rand ins Bild kommt. */
+/** So weit reicht die Landschaft über die Szene hinaus, für Rückstoss und Nahaufnahme. */
 export const MARGIN = 200
 
-/** So weit lässt sich zielen. Am Rand zeigt der Feldstecher sonst über die Landschaft hinaus. */
-export const AIM_AREA = { left: 95, right: 1505, top: 80, bottom: 830 }
+/** So weit lässt sich zielen, in Einheiten des Bildschirms. */
+const AIM_BORDER = 12
+export const AIM_AREA = {
+  left: AIM_BORDER,
+  right: WORLD.width - AIM_BORDER,
+  top: AIM_BORDER,
+  bottom: WORLD.height - AIM_BORDER,
+}
 
 export const toAimArea = ({ x, y }: Point): Point => ({
   x: Math.min(AIM_AREA.right, Math.max(AIM_AREA.left, x)),
@@ -17,44 +23,37 @@ export const toAimArea = ({ x, y }: Point): Point => ({
 })
 
 /** Hier endet die Ebene am Fuss der Berge. */
-export const HORIZON = 296
+export const HORIZON = 300
 
 const points = (...list: [number, number][]): Point[] => list.map(([x, y]) => ({ x, y }))
 
-/** Oberkante der Anhöhe rechts, von links nach rechts. */
-export const PLATEAU = curve(
-  points([838, 356], [872, 328], [908, 286], [945, 260], [1000, 248], [1100, 240], [1200, 239], [1320, 244], [1440, 252], [1560, 262], [1700, 269], [1820, 272]),
-)
-
-/** Felswand an der Vorderseite der Anhöhe: Oberkante und Fuss. */
-export const CLIFF = {
-  top: points([852, 350], [880, 322], [910, 288], [946, 268], [1000, 274], [1056, 292], [1112, 313], [1168, 335], [1216, 356]),
-  foot: points([852, 354], [905, 370], [960, 380], [1030, 384], [1100, 380], [1160, 372], [1216, 360]),
-}
-
+/** Kommt hinten aus den Bergen, fliesst unter der Brücke durch und rechts aus dem Bild. */
 export const RIVER = curve(
   points(
-    [772, 297], [872, 297], [850, 312], [778, 332], [712, 352], [700, 368], [742, 384], [820, 396], [900, 405], [985, 412],
-    [1060, 424], [1180, 438], [1330, 452], [1460, 466], [1600, 484], [1820, 508],
-    [1820, 616], [1600, 592], [1480, 577], [1370, 560], [1250, 545], [1120, 533], [1000, 520], [900, 503], [800, 483],
-    [700, 456], [610, 427], [520, 402], [452, 384], [442, 368], [472, 353], [545, 339], [625, 326], [700, 312],
+    // Ufer auf der anderen Seite
+    [790, 306], [880, 318], [930, 338], [890, 362], [822, 390], [806, 424], [850, 462], [940, 500], [1060, 524],
+    [1200, 534], [1380, 541], [1600, 548], [1820, 556],
+    // Ufer beim Lager
+    [1820, 768], [1600, 738], [1400, 716], [1207, 692], [1080, 670], [980, 648], [905, 618], [820, 574], [720, 524],
+    [650, 474], [622, 426], [660, 384], [740, 350], [800, 330], [780, 318],
   ),
   true,
 )
 
 export const ROADS = [
   // Von der Brücke in den Hof und nach vorne aus dem Bild
-  ribbon([[782, 490, 26], [722, 512, 40], [664, 546, 54], [668, 594, 66], [760, 640, 82], [842, 696, 116], [806, 766, 150], [660, 836, 190], [500, 920, 240], [380, 1030, 280]]),
-  // Zum Haus und weiter nach rechts
-  ribbon([[800, 712, 90], [940, 714, 96], [1100, 728, 110], [1300, 744, 116], [1500, 742, 110], [1840, 760, 100]]),
-  // Von der Brücke auf die Anhöhe
-  ribbon([[1060, 418, 26], [1160, 402, 30], [1280, 386, 32], [1348, 358, 32], [1312, 324, 30], [1236, 298, 24], [1160, 276, 20], [1100, 264, 14]]),
-  ribbon([[1300, 322, 24], [1352, 308, 20], [1392, 292, 16]]),
+  ribbon([[866, 590, 44], [810, 610, 70], [730, 660, 110], [650, 712, 160], [640, 778, 220], [720, 850, 290], [820, 930, 360], [900, 1060, 460]]),
+  // Zum Tor der Scheune
+  ribbon([[640, 730, 110], [540, 676, 90], [462, 630, 74], [436, 590, 60]]),
+  // Dem Fluss entlang nach rechts
+  ribbon([[700, 800, 150], [900, 772, 130], [1130, 776, 130], [1380, 796, 140], [1620, 812, 150], [1840, 824, 160]]),
+  // Auf der anderen Seite zum Haus
+  ribbon([[1640, 556, 40], [1480, 538, 34], [1330, 530, 32], [1190, 524, 30], [1080, 508, 26], [1030, 470, 20], [1050, 430, 14], [1000, 396, 9]]),
 ]
 
 export type Surface = 'sky' | 'water' | 'sand' | 'grass' | 'wood' | 'metal' | 'stone'
 
-const BRIDGE = { left: { x: 772, y: 488 }, right: { x: 1066, y: 417 }, arch: 13 }
+const BRIDGE = { left: { x: 846, y: 590 }, right: { x: 1640, y: 556 }, arch: 14 }
 
 /** Mitte der Brücke, auf der man geht. */
 export function deckY(x: number): number {
@@ -66,7 +65,7 @@ export function deckY(x: number): number {
 export const BRIDGE_ENDS = [BRIDGE.left.x, BRIDGE.right.x]
 
 /** So gross ist eine Person, die an dieser Stelle auf dem Boden steht. */
-export const personHeight = (y: number) => Math.max(27, 36 + (y - 480) * 0.073)
+export const personHeight = (y: number) => Math.max(16, (y - 265) * 0.36)
 
 /** Platz, an dem die Zielperson erscheint und umhergeht. `height` ist ihre Grösse in Einheiten der Szene. */
 export interface Spot extends Point {
@@ -78,6 +77,9 @@ export interface Spot extends Point {
 }
 
 export const groundAt = (spot: Spot, x: number) => spot.ground(x)
+
+/** Wie weit vorne ein Platz liegt. Verdeckt wird die Person nur von dem, was gleich weit oder weiter vorne steht. */
+export const depthOf = (spot: Spot) => spot.ground(spot.coverX)
 
 const spot = (x: number, coverX: number, ground: (x: number) => number): Spot => ({
   x,
@@ -92,13 +94,11 @@ const spot = (x: number, coverX: number, ground: (x: number) => number): Spot =>
  * falsch verdeckt.
  */
 export const SPOTS: Spot[] = [
-  spot(560, 862, () => 814),
-  spot(884, 640, () => 712),
-  spot(1050, 1304, () => 768),
-  spot(946, 706, deckY),
-  spot(1108, 1236, () => 283),
-  spot(1284, 1426, () => 326),
-  spot(520, 334, () => 546),
+  spot(1033, 90, () => 835),
+  spot(888, 130, () => 712),
+  spot(672, 1472, () => 755),
+  spot(1280, 778, deckY),
+  spot(652, 52, () => 627),
 ]
 
 export interface Leaf extends Point {
@@ -119,7 +119,10 @@ export const COVERS: Leaf[][] = SPOTS.map((spot) => {
   ]
 })
 
-export const isCovered = (point: Point) =>
-  COVERS.some((leaves) =>
-    leaves.some(({ x, y, rx, ry }) => ((point.x - x) / rx) ** 2 + ((point.y - y) / ry) ** 2 <= 1),
+/** Verdeckt ein Gebüsch diesen Punkt? Gebüsche hinter `depth` zählen nicht. */
+export const isCovered = (point: Point, depth = -Infinity) =>
+  COVERS.some(
+    (leaves, i) =>
+      depthOf(SPOTS[i]) >= depth &&
+      leaves.some(({ x, y, rx, ry }) => ((point.x - x) / rx) ** 2 + ((point.y - y) / ry) ** 2 <= 1),
   )

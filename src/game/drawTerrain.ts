@@ -1,3 +1,4 @@
+import { AIM_ZOOM } from './game.ts'
 import type { Bounds, Prop, Shape } from './pen.ts'
 import { getScenery, type Glint } from './scenery.ts'
 import type { Point } from './shapes.ts'
@@ -15,9 +16,8 @@ interface Palm extends Point {
 
 /** Palmen wiegen sich im Wind. Vor ihnen steht nichts, darum kommen sie nach der übrigen Landschaft. */
 const PALMS: Palm[] = [
-  { x: 404, y: 402, size: 124, lean: 0.2 },
-  { x: 846, y: 344, size: 66, lean: -0.22 },
-  { x: 1424, y: 424, size: 84, lean: -0.2 },
+  { x: 752, y: 520, size: 178, lean: 0.16 },
+  { x: 1090, y: 470, size: 130, lean: -0.2 },
 ]
 
 /** Sichtbarer Ausschnitt der Szene. Nur was darin liegt, wird gezeichnet. */
@@ -59,8 +59,7 @@ function addPolygon(path: Path2D, polygon: Point[], { smooth, closed }: Shape): 
   if (closed) path.closePath()
 }
 
-function drawProp(ctx: Context, prop: Prop, frame: Frame): void {
-  if (!overlaps(prop.bounds, frame)) return
+function drawProp(ctx: Context | OffscreenCanvasRenderingContext2D, prop: Prop, frame: Frame): void {
   for (const shape of prop.shapes) {
     if (!overlaps(shape.bounds, frame)) continue
     const { fill, stroke, width } = shape
@@ -76,15 +75,52 @@ function drawProp(ctx: Context, prop: Prop, frame: Frame): void {
   }
 }
 
-function verticalGradient(ctx: Context, from: number, to: number, colors: string[]) {
+function verticalGradient(ctx: Context | OffscreenCanvasRenderingContext2D, from: number, to: number, colors: string[]) {
   const gradient = ctx.createLinearGradient(0, from, 0, to)
   colors.forEach((color, i) => gradient.addColorStop(i / (colors.length - 1), color))
   return gradient
 }
 
-/** Landschaft hinter der Person. */
-export function drawTerrain(ctx: Context, time: number, frame: Frame): void {
-  const { props, glints } = getScenery()
+interface Layer {
+  image: OffscreenCanvas
+  /** Bildpunkte pro Einheit der Szene. */
+  scale: number
+}
+
+const layers = new WeakMap<Prop, Layer>()
+const EVERYTHING: Bounds = { left: LEFT, right: RIGHT, top: -MARGIN, bottom: WORLD.height + MARGIN }
+
+/**
+ * Zeichnet Gegenstände, die sich nicht bewegen. Die ganze Szene hat Zehntausende Formen, das wäre für jedes
+ * Bild zu viel. Darum entsteht einmal eine Ebene, fein genug für die Vergrösserung beim Zielen.
+ */
+function drawStill(ctx: Context, props: Prop[], bounds: Bounds, frame: Frame): void {
+  if (!overlaps(bounds, frame)) return
+  const scale = (ctx.canvas.width / WORLD.width) * AIM_ZOOM
+  let layer = layers.get(props[0])
+  if (layer?.scale !== scale) {
+    layer = createLayer(props, bounds, scale)
+    layers.set(props[0], layer)
+  }
+  const { image } = layer
+  ctx.drawImage(image, bounds.left, bounds.top, image.width / scale, image.height / scale)
+}
+
+function createLayer(props: Prop[], bounds: Bounds, scale: number): Layer {
+  const width = Math.ceil((bounds.right - bounds.left) * scale)
+  const image = new OffscreenCanvas(width, Math.ceil((bounds.bottom - bounds.top) * scale))
+  const ctx = image.getContext('2d')!
+  ctx.scale(scale, scale)
+  ctx.translate(-bounds.left, -bounds.top)
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  for (const prop of props) drawProp(ctx, prop, bounds)
+  return { image, scale }
+}
+
+/** Landschaft hinter der Person, die in dieser Tiefe (`depth`) steht. */
+export function drawTerrain(ctx: Context, time: number, frame: Frame, depth: number): void {
+  const { props, screens, glints } = getScenery()
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.fillStyle = verticalGradient(ctx, 0, 300, ['#b3d0d6', '#d3dfd0', '#f5e7c6'])
@@ -92,28 +128,31 @@ export function drawTerrain(ctx: Context, time: number, frame: Frame): void {
   drawClouds(ctx, time)
   drawBirds(ctx, time)
 
-  for (const prop of props) drawProp(ctx, prop, frame)
+  drawStill(ctx, props, EVERYTHING, frame)
   drawGlints(ctx, glints, time, frame)
   for (const palm of PALMS) {
     const { x, y, size } = palm
     if (overlaps({ left: x - size, right: x + size, top: y - size * 1.6, bottom: y + 5 }, frame)) drawPalm(ctx, palm, time)
   }
+  for (const screen of screens) if (screen.foot < depth) drawStill(ctx, [screen], screen.bounds, frame)
 }
 
-/** Was vor der Person liegt: Gebüsche und das Brückengeländer. `shaking` ist das Gebüsch, das raschelt. */
-export function drawFront(ctx: Context, frame: Frame, shaking: number, sway: number): void {
-  const { covers, front } = getScenery()
+/** Was gleich weit vorne oder weiter vorne steht als die Person. `shaking` ist das Gebüsch, das gerade raschelt. */
+export function drawFront(ctx: Context, frame: Frame, depth: number, shaking: boolean, sway: number): void {
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  drawProp(ctx, front, frame)
-  covers.forEach((cover, i) => {
-    if (i !== shaking) return drawProp(ctx, cover, frame)
+  for (const screen of getScenery().screens) {
+    if (screen.foot < depth) continue
+    if (!shaking || screen.foot !== depth) {
+      drawStill(ctx, [screen], screen.bounds, frame)
+      continue
+    }
     // Unten bleibt das Gebüsch stehen, oben schwingt es
     ctx.save()
-    ctx.transform(1, 0, sway, 1, -sway * cover.bounds.bottom, 0)
-    drawProp(ctx, cover, frame)
+    ctx.transform(1, 0, sway, 1, -sway * screen.bounds.bottom, 0)
+    drawStill(ctx, [screen], screen.bounds, frame)
     ctx.restore()
-  })
+  }
 }
 
 /** Flache Quellwolken: rosa Bauch, helle Oberseite. */

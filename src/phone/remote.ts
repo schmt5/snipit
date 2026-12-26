@@ -86,8 +86,8 @@ export class Remote {
     if (before) sendToLaptop({ type, direction: before.value })
   }
 
-  toggleScope(): void {
-    sendToLaptop({ type: 'scope' })
+  toggleAim(): void {
+    sendToLaptop({ type: 'raise' })
   }
 
   private startSensors(): void {

@@ -107,7 +107,7 @@ const CLUTTER: { at: Point; radius: number; color: Rgb }[] = [
   { at: { x: 1850, y: 700 }, radius: 60, color: [225, 190, 40] },
   { at: { x: 1900, y: 120 }, radius: 40, color: [30, 80, 200] },
   { at: { x: 500, y: -160 }, radius: 40, color: [225, 40, 130] },
-  // Büsche und ein blauer Fleck im Zielfernrohr
+  // Büsche und ein blauer Fleck im Spiel
   { at: { x: 640, y: 380 }, radius: 70, color: [104, 140, 60] },
   { at: { x: 900, y: 600 }, radius: 36, color: [70, 120, 190] },
 ]

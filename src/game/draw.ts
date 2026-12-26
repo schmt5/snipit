@@ -1,18 +1,19 @@
 import { drawMarkers } from '../phone/drawMarkers.ts'
 import { drawStatus } from './drawStatus.ts'
-import { drawFront, drawTerrain, type Frame } from './drawTerrain.ts'
+import { drawRifle } from './drawRifle.ts'
+import { drawFront, drawTerrain } from './drawTerrain.ts'
 import { drawPerson } from './drawPerson.ts'
-import { dropAt } from './ballistics.ts'
 import type { Breath } from './breath.ts'
-import type { Zone } from './falls.ts'
-import { easeScope, ESCAPE_SECONDS, recoil, SCOPE_ZOOM, zoomOf, type Game, type Impact } from './game.ts'
-import { groundAt, SPOTS, WORLD, type Point, type Surface } from './terrain.ts'
-import { poseOf, type Hit, type Pose } from './person.ts'
+import { smooth, type Zone } from './falls.ts'
+import { easeRaise, ESCAPE_SECONDS, HIP_SPREAD, recoil, RELOAD_SECONDS, type Game, type Impact } from './game.ts'
+import { rifleOf } from './rifle.ts'
+import { depthOf, groundAt, WORLD, type Surface } from './terrain.ts'
+import { toScene } from './view.ts'
+import { MAX_DAMAGE, poseOf, type Hit, type Pose } from './person.ts'
 
 type Context = CanvasRenderingContext2D
 
 const CENTER = { x: WORLD.width / 2, y: WORLD.height / 2 }
-const SCOPE_RADIUS = 415
 /** Höhe der stehenden Person in der Nahaufnahme, als Anteil der Bildhöhe. */
 const CLOSEUP_SIZE = 0.52
 
@@ -25,31 +26,35 @@ export interface DrawOptions {
 /** Zeichnet den Stand des Spiels auf die ganze Fläche. Verändert nichts am Spiel. */
 export function drawGame(ctx: Context, game: Game, { reducedMotion, markers }: DrawOptions): void {
   const scale = ctx.canvas.width / WORLD.width
-  const closeup = easeScope(game.closeup)
-  const scope = easeScope(game.scope)
+  const closeup = easeRaise(game.closeup)
+  const raise = easeRaise(game.raise)
   const pose = poseOf(game.person, game.time)
-  const { focus, zoom } = cameraOf(game, pose, closeup, reducedMotion)
+  const { focus, zoom } = cameraOf(game, pose, closeup)
+  const kick = reducedMotion ? { x: 0, y: 0 } : recoil(game)
+  const frame = {
+    left: focus.x + (kick.x - CENTER.x) / zoom,
+    right: focus.x + (kick.x + CENTER.x) / zoom,
+    top: focus.y + (kick.y - CENTER.y) / zoom,
+    bottom: focus.y + (kick.y + CENTER.y) / zoom,
+  }
+  const depth = depthOf(game.person.spot)
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, WORLD.width, WORLD.height)
   ctx.save()
-  ctx.translate(CENTER.x, CENTER.y)
   ctx.scale(zoom, zoom)
-  ctx.translate(-focus.x, -focus.y)
-  const frame = frameOf(focus, zoom, closeup === 0 ? lensOf(scope) : null)
-  drawTerrain(ctx, game.time, frame)
+  ctx.translate(-frame.left, -frame.top)
+  drawTerrain(ctx, game.time, frame, depth)
   if (game.escapedFor === null) drawPerson(ctx, game, pose)
   // Das Gebüsch, in dem sie gerade verschwunden ist, raschelt
-  const shaking = game.escapedFor === null ? -1 : SPOTS.indexOf(game.person.spot)
   const sway = Math.sin(game.time * 31) * Math.exp(-(game.escapedFor ?? 0) * 2.2) * 0.07
-  drawFront(ctx, frame, shaking, sway)
+  drawFront(ctx, frame, depth, game.escapedFor !== null, sway)
   for (const impact of game.impacts) drawImpact(ctx, impact)
   ctx.restore()
 
   if (closeup < 1) {
-    drawLens(ctx, scope, closeup, game.drift)
-    drawBreath(ctx, game.breath, scope * (1 - closeup))
+    drawRifle(ctx, rifleOf(game, closeup), game.sinceShot)
+    drawSpread(ctx, game, (1 - raise) * (1 - closeup) * (game.sinceShot < RELOAD_SECONDS ? 0.35 : 1))
+    drawBreath(ctx, game.breath, raise * (1 - closeup))
   }
   if (game.escapedFor !== null) drawEscaped(ctx, game.escapedFor)
   if (closeup > 0) {
@@ -62,35 +67,59 @@ export function drawGame(ctx: Context, game: Game, { reducedMotion, markers }: D
   if (markers) drawMarkers(ctx)
 }
 
-/** Sichtbarer Ausschnitt der Szene: nur, was in der Linse liegt. In der Nahaufnahme das ganze Bild. */
-function frameOf(focus: Point, zoom: number, lens: Lens | null): Frame {
-  const width = lens ? lens.radius + lens.offset : CENTER.x
-  const height = lens ? lens.radius : CENTER.y
-  return {
-    left: focus.x - width / zoom,
-    right: focus.x + width / zoom,
-    top: focus.y - height / zoom,
-    bottom: focus.y + height / zoom,
-  }
-}
-
-/** Welcher Punkt der Szene (`focus`) in der Bildmitte liegt und wie gross alles ist. */
-function cameraOf(game: Game, pose: Pose, closeup: number, reducedMotion: boolean) {
-  const kick = reducedMotion ? { x: 0, y: 0 } : recoil(game)
-  const aim = { x: game.aim.x + kick.x, y: game.aim.y + kick.y }
-  const mix = (a: Point, b: Point, t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
-  const zoom = zoomOf(game)
-
+/** Welcher Teil der Szene zu sehen ist: `focus` liegt in der Bildmitte. */
+function cameraOf(game: Game, pose: Pose, closeup: number) {
   const { spot, x } = game.person
+  const middle = toScene(game.view, CENTER)
   const body = {
     x: (pose.hip.x + pose.neck.x) / 2,
     y: groundAt(spot, x) - spot.height * 0.36,
   }
+  const { zoom } = game.view
   const bodyZoom = (WORLD.height * CLOSEUP_SIZE) / spot.height
+  const mix = (a: number, b: number) => a + (b - a) * closeup
   return {
-    focus: mix(aim, body, closeup),
+    focus: { x: mix(middle.x, body.x), y: mix(middle.y, body.y) },
     zoom: zoom * (bodyZoom / zoom) ** closeup,
   }
+}
+
+/** Zeigt ohne zu zielen, wohin der Lauf ungefähr schiesst. Im Anschlag gibt es nur Kimme und Korn. */
+function drawSpread(ctx: Context, { pointer }: Game, alpha: number): void {
+  if (alpha === 0) return
+  ctx.save()
+  ctx.globalAlpha = alpha
+  ctx.lineCap = 'round'
+  for (const [width, color] of [[6.5, 'rgb(20 16 12 / 0.7)'], [3, '#fff6e0']] as const) {
+    ctx.strokeStyle = color
+    ctx.lineWidth = width
+    ctx.beginPath()
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      ctx.moveTo(pointer.x + dx * HIP_SPREAD, pointer.y + dy * HIP_SPREAD)
+      ctx.lineTo(pointer.x + dx * (HIP_SPREAD + 12), pointer.y + dy * (HIP_SPREAD + 12))
+    }
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+/** Restliche Luft als Balken unten in der Mitte. Bei voller Luft ist er unsichtbar. */
+function drawBreath(ctx: Context, { left }: Breath, amount: number): void {
+  const alpha = amount * Math.min(1, (1 - left) * 12)
+  if (alpha === 0) return
+  const [width, y] = [220, WORLD.height - 34]
+  const x = CENTER.x - width / 2
+  const bar = (length: number, color: string) => {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.roundRect(x, y, Math.max(10, length), 10, 5)
+    ctx.fill()
+  }
+  ctx.save()
+  ctx.globalAlpha = alpha
+  bar(width, 'rgb(8 10 14 / 0.8)')
+  if (left > 0) bar(width * left, left < 0.3 ? '#ff9b45' : '#dfe6ec')
+  ctx.restore()
 }
 
 function drawEscaped(ctx: Context, seconds: number): void {
@@ -117,15 +146,29 @@ const ZONE_NAMES: Record<Zone, string> = {
   leg: 'Bein',
 }
 
-/** Zeigt im unteren Balken der Nahaufnahme, wo der Schuss getroffen hat. */
-function drawCaption(ctx: Context, { zone, lethal }: Hit, alpha: number): void {
+/** In dieser Zeit sinkt das Leben nach einem Treffer, in Sekunden des Spiels. */
+const DRAIN_SECONDS = 0.5
+
+/** Zeigt im unteren Balken der Nahaufnahme, wo der Schuss getroffen hat und wie viel Leben noch bleibt. */
+function drawCaption(ctx: Context, { zone, lethal, damage, age }: Hit, alpha: number): void {
   ctx.save()
   ctx.globalAlpha = alpha
   ctx.font = '600 24px system-ui, sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillStyle = lethal ? '#ffffff' : '#ffb35c'
-  ctx.fillText(`${ZONE_NAMES[zone]}: ${lethal ? 'tödlich' : 'verletzt'}`, CENTER.x, WORLD.height - 31)
+  ctx.fillText(`${ZONE_NAMES[zone]}: ${lethal ? 'tödlich' : 'verletzt'}`, CENTER.x, WORLD.height - 39)
+
+  const [width, y] = [180, WORLD.height - 20]
+  const lost = damage.before + (damage.after - damage.before) * smooth(Math.min(1, age / DRAIN_SECONDS))
+  const bar = (length: number, color: string) => {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.roundRect(CENTER.x - width / 2, y, length, 8, Math.min(4, length / 2))
+    ctx.fill()
+  }
+  bar(width, '#3a414c')
+  if (lost < MAX_DAMAGE) bar(width * (1 - lost / MAX_DAMAGE), '#ffb35c')
   ctx.restore()
 }
 
@@ -170,142 +213,4 @@ function drawImpact(ctx: Context, { x, y, surface, age }: Impact): void {
     )
     ctx.fill()
   }
-}
-
-interface Lens {
-  radius: number
-  /** So weit liegen die beiden Rohre des Feldstechers von der Mitte weg. */
-  offset: number
-}
-
-const BINOCULARS: Lens = { radius: 395, offset: 205 }
-
-/** Beim Wechsel schieben sich die beiden Kreise des Feldstechers zum Zielfernrohr zusammen. */
-const lensOf = (scope: number): Lens => ({
-  radius: BINOCULARS.radius + (SCOPE_RADIUS - BINOCULARS.radius) * scope,
-  offset: BINOCULARS.offset * (1 - scope),
-})
-
-/** Feldstecher (`scope` = 0) oder Zielfernrohr (1). In der Nahaufnahme öffnet sich die Linse nach aussen. */
-function drawLens(ctx: Context, scope: number, closeup: number, drift: Point): void {
-  const { radius, offset } = lensOf(scope)
-  const open = radius + closeup * 900
-  if (offset === 0) {
-    drawTube(ctx, CENTER, open, drift)
-  } else {
-    // Die Rohre überlappen sich, darum zeichnet jedes nur seine Hälfte. Die Grenze liegt genau auf
-    // einem Bildpunkt, sonst wäre dort eine feine Linie zu sehen
-    const scale = ctx.canvas.width / WORLD.width
-    const middle = Math.round(CENTER.x * scale) / scale
-    for (const side of [-1, 1]) {
-      ctx.save()
-      ctx.beginPath()
-      ctx.rect(side < 0 ? 0 : middle, 0, side < 0 ? middle : WORLD.width - middle, WORLD.height)
-      ctx.clip()
-      drawTube(ctx, { x: CENTER.x + side * offset, y: CENTER.y }, open, drift)
-      ctx.restore()
-    }
-  }
-  ctx.save()
-  ctx.globalAlpha = scope * (1 - closeup)
-  drawReticle(ctx, CENTER)
-  ctx.globalAlpha = (1 - scope) * (1 - closeup)
-  drawCenterMark(ctx, CENTER)
-  ctx.restore()
-}
-
-/** Schwarzer Rand mit rundem Ausschnitt. */
-function drawTube(ctx: Context, { x, y }: Point, radius: number, drift: Point): void {
-  ctx.fillStyle = '#050608'
-  ctx.beginPath()
-  ctx.rect(0, 0, WORLD.width, WORLD.height)
-  ctx.arc(x, y, radius, 0, 2 * Math.PI, true)
-  ctx.fill()
-
-  // Schatten am Rand der Linse, der bei schnellen Bewegungen ins Bild rutscht
-  const length = Math.hypot(drift.x, drift.y)
-  const shift = length > 0 ? (55 * length) / (length + 90) / length : 0
-  const sx = x - drift.x * shift
-  const sy = y - drift.y * shift
-  const shade = ctx.createRadialGradient(sx, sy, radius * 0.72, sx, sy, radius * 1.02)
-  shade.addColorStop(0, 'rgb(5 6 8 / 0)')
-  shade.addColorStop(0.65, 'rgb(5 6 8 / 0.28)')
-  shade.addColorStop(1, 'rgb(5 6 8 / 1)')
-  ctx.fillStyle = shade
-  ctx.beginPath()
-  ctx.arc(x, y, radius + 1, 0, 2 * Math.PI)
-  ctx.fill()
-
-  ctx.strokeStyle = '#20242b'
-  ctx.lineWidth = 5
-  ctx.beginPath()
-  ctx.arc(x, y, radius + 2, 0, 2 * Math.PI)
-  ctx.stroke()
-}
-
-/** Kleine Marke im Feldstecher. Dort setzt das Zielfernrohr an. */
-function drawCenterMark(ctx: Context, { x, y }: Point): void {
-  ctx.strokeStyle = 'rgb(8 9 11 / 0.7)'
-  ctx.lineWidth = 1.6
-  ctx.lineCap = 'butt'
-  ctx.beginPath()
-  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    ctx.moveTo(x + dx * 7, y + dy * 7)
-    ctx.lineTo(x + dx * 20, y + dy * 20)
-  }
-  ctx.stroke()
-}
-
-/** Bogen am Rand der Linse mit der restlichen Luft. Bei voller Luft ist er unsichtbar. */
-function drawBreath(ctx: Context, { left }: Breath, amount: number): void {
-  const from = 0.12 * Math.PI
-  const length = 0.26 * Math.PI
-  const arc = (part: number, width: number, color: string) => {
-    ctx.strokeStyle = color
-    ctx.lineWidth = width
-    ctx.beginPath()
-    ctx.arc(CENTER.x, CENTER.y, SCOPE_RADIUS + 22, from, from + length * part)
-    ctx.stroke()
-  }
-  ctx.save()
-  ctx.globalAlpha = amount * Math.min(1, (1 - left) * 12)
-  ctx.lineCap = 'round'
-  arc(1, 8, '#262b33')
-  if (left > 0) arc(left, 5, left < 0.3 ? '#ff9b45' : '#dfe6ec')
-  ctx.restore()
-}
-
-const MARK_METRES = [200, 250, 300, 350]
-
-function drawReticle(ctx: Context, { x, y }: Point): void {
-  ctx.strokeStyle = '#08090b'
-  ctx.lineCap = 'butt'
-  const cross = (from: number, to: number, width: number) => {
-    ctx.lineWidth = width
-    ctx.beginPath()
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      ctx.moveTo(x + dx * from, y + dy * from)
-      ctx.lineTo(x + dx * to, y + dy * to)
-    }
-    ctx.stroke()
-  }
-  cross(0, 230, 1.6)
-  cross(230, SCOPE_RADIUS, 7)
-
-  ctx.lineWidth = 1.6
-  ctx.beginPath()
-  for (let offset = 46; offset < 230; offset += 46) {
-    for (const side of [-offset, offset]) {
-      ctx.moveTo(x + side, y - 6)
-      ctx.lineTo(x + side, y + 6)
-    }
-  }
-  // Haltemarken: Dort trifft der Schuss auf diese Distanzen
-  for (const [i, metres] of MARK_METRES.entries()) {
-    const markY = y + dropAt(metres) * SCOPE_ZOOM
-    const width = 15 - i * 3
-    ctx.moveTo(x - width, markY)
-    ctx.lineTo(x + width, markY)
-  }
-  ctx.stroke()
 }

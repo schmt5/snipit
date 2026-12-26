@@ -1,7 +1,8 @@
 import { createRandom } from '../random.ts'
-import { bulletAt, distanceOf, flightSeconds, landingDistance } from './ballistics.ts'
+import { distanceOf, flightSeconds, landingDistance } from './ballistics.ts'
 import { surfaceAt } from './scenery.ts'
-import { groundAt, isCovered, SPOTS, WORLD, type Point, type Surface } from './terrain.ts'
+import { depthOf, groundAt, isCovered, SPOTS, WORLD, type Point, type Surface } from './terrain.ts'
+import { createView, toScene, updateView, type View } from './view.ts'
 import { createDrops, drip, type Drop } from './blood.ts'
 import { createBreath, updateBreath, type Breath, type BreathEvent } from './breath.ts'
 import { reactionTime, thudTime } from './falls.ts'
@@ -22,14 +23,15 @@ import {
 /** Fester Zeittakt der Simulation in Sekunden. */
 export const STEP = 1 / 120
 
-/** Ohne Zielfernrohr schaut man durch den Feldstecher und muss das Gelände absuchen. */
-export const BINOCULAR_ZOOM = 2
-export const SCOPE_ZOOM = 6
-const SCOPE_SECONDS = 0.28
+/** Vergrösserung, wenn man durch Kimme und Korn schaut. Vorher ist die ganze Szene zu sehen. */
+export const AIM_ZOOM = 1.5
+const RAISE_SECONDS = 0.24
+/** So weit streut ein Schuss aus der Hüfte höchstens, in Einheiten der Szene. */
+export const HIP_SPREAD = 34
 
-/** Repetieren nach dem Schuss. */
-export const RELOAD_SECONDS = 1.4
-/** So lange bleibt die Nahaufnahme nach dem Sturz, danach geht es zurück ans Zielfernrohr. */
+/** Das Gewehr fasst einen Schuss. So lange dauert das Nachladen. */
+export const RELOAD_SECONDS = 2
+/** So lange bleibt die Nahaufnahme nach dem Sturz, danach geht es zurück ans Gewehr. */
 const CLOSEUP_REST = 0.6
 /** Nach einer Verletzung geht es schneller zurück, damit man nachsetzen kann. */
 const WOUND_REST = 0.25
@@ -58,7 +60,7 @@ export interface Impact extends Point {
 
 /** Kugel im Flug. */
 export interface Bullet {
-  /** Punkt unter dem Fadenkreuz beim Abdrücken. */
+  /** Wohin sie fliegt. */
   aim: Point
   /** Distanz bis zur Landschaft dahinter. */
   ground: number
@@ -79,13 +81,14 @@ export interface Game {
   kills: number
   /** Sekunden seit der Entdeckung, sonst `null`. */
   discoveredFor: number | null
-  /** Punkt in der Szene, auf den der Lauf zeigt. */
-  aim: Point
-  scoped: boolean
-  /** Wechsel vom Feldstecher (0) zum Zielfernrohr (1). */
-  scope: number
+  /** Punkt auf dem Bildschirm, auf den der Lauf zeigt. */
+  pointer: Point
+  view: View
+  aiming: boolean
+  /** Gewehr an der Hüfte (0) bis im Anschlag (1). */
+  raise: number
   breath: Breath
-  /** Schatten im Zielfernrohr hinkt der Bewegung nach, in Einheiten der Szene pro Sekunde. */
+  /** Geglättetes Tempo von `pointer` pro Sekunde. */
   drift: Point
   sinceShot: number
   /** Seitlicher Anteil des letzten Rückstosses. */
@@ -99,9 +102,10 @@ export interface Game {
 }
 
 export interface Input {
-  aim: Point
+  /** Punkt auf dem Bildschirm, in Einheiten der Szene ohne Vergrösserung. */
+  pointer: Point
   fire: boolean
-  toggleScope: boolean
+  toggleAim: boolean
   /** Nur für die Maus: Wer mit dem Handy oder der Attrappe zielt, hält den eigenen Atem an. */
   holdBreath?: boolean
 }
@@ -118,9 +122,10 @@ export function createGame(seed: number): Game {
     attention: 0,
     kills: 0,
     discoveredFor: null,
-    aim: { x: WORLD.width / 2, y: WORLD.height / 2 },
-    scoped: false,
-    scope: 0,
+    pointer: { x: WORLD.width / 2, y: WORLD.height / 2 },
+    view: createView(),
+    aiming: false,
+    raise: 0,
     breath: createBreath(),
     drift: { x: 0, y: 0 },
     sinceShot: Infinity,
@@ -133,20 +138,12 @@ export function createGame(seed: number): Game {
   }
 }
 
-/** Vergrösserung beim aktuellen Wechsel zwischen Feldstecher und Zielfernrohr. */
-export const zoomOf = (game: Game) =>
-  BINOCULAR_ZOOM * (SCOPE_ZOOM / BINOCULAR_ZOOM) ** easeScope(game.scope)
+export const easeRaise = (t: number) => t * t * (3 - 2 * t)
 
-/** Wie weit man bei dieser Vergrösserung am Zielfernrohr ist: 0 beim Feldstecher, 1 ganz am Auge. */
-export const scopeAmount = (zoom: number) =>
-  Math.min(1, Math.max(0, Math.log(zoom / BINOCULAR_ZOOM) / Math.log(SCOPE_ZOOM / BINOCULAR_ZOOM)))
+const KICK_HEIGHT = 24
+const KICK_PEAK = 0.05
 
-export const easeScope = (t: number) => t * t * (3 - 2 * t)
-
-const KICK_HEIGHT = 11
-const KICK_PEAK = 0.06
-
-/** Der Lauf schlägt hoch und kommt bis zum Einschlag fast wieder zurück. */
+/** Der Rückstoss rüttelt das ganze Bild, in Einheiten des Bildschirms. */
 export function recoil(game: Game): Point {
   if (game.sinceShot > 1) return { x: 0, y: 0 }
   const t = game.sinceShot / KICK_PEAK
@@ -170,16 +167,19 @@ export function step(game: Game, input: Input): GameEvent[] {
   game.sinceShot += STEP
 
   const follow = STEP / 0.08
-  game.drift.x += ((input.aim.x - game.aim.x) / STEP - game.drift.x) * follow
-  game.drift.y += ((input.aim.y - game.aim.y) / STEP - game.drift.y) * follow
-  game.aim = input.aim
+  game.drift.x += ((input.pointer.x - game.pointer.x) / STEP - game.drift.x) * follow
+  game.drift.y += ((input.pointer.y - game.pointer.y) / STEP - game.drift.y) * follow
+  game.pointer = input.pointer
+  const aim = toScene(game.view, game.pointer)
 
-  if (input.toggleScope) game.scoped = !game.scoped
-  const change = STEP / SCOPE_SECONDS
-  game.scope = game.scoped ? Math.min(1, game.scope + change) : Math.max(0, game.scope - change)
+  if (input.toggleAim) game.aiming = !game.aiming
+  const change = STEP / RAISE_SECONDS
+  game.raise = game.aiming ? Math.min(1, game.raise + change) : Math.max(0, game.raise - change)
+  updateView(game.view, AIM_ZOOM ** easeRaise(game.raise), game.pointer, STEP)
 
-  const lookingThrough = game.scoped && game.scope === 1 && game.closeup === 0
-  events.push(...updateBreath(game.breath, input.holdBreath ?? false, lookingThrough, STEP))
+  const isLoaded = game.sinceShot >= RELOAD_SECONDS
+  const lookingAlong = game.aiming && game.raise === 1 && isLoaded && game.closeup === 0
+  events.push(...updateBreath(game.breath, input.holdBreath ?? false, lookingAlong, STEP))
 
   // Der Abzug überspringt die Nahaufnahme, sobald sie ganz zu sehen ist
   if (input.fire && game.closeup === 1) game.closeupSkipped = true
@@ -188,15 +188,15 @@ export function step(game: Game, input: Input): GameEvent[] {
     ? Math.min(1, game.closeup + glide)
     : Math.max(0, game.closeup - glide)
 
-  // Mit dem Feldstecher vor den Augen kann man nicht schiessen
-  const ready = game.scoped && game.sinceShot >= RELOAD_SECONDS && game.closeup === 0 && !game.person.hit?.lethal
+  const ready = isLoaded && game.closeup === 0 && !game.person.hit?.lethal
   if (game.discoveredFor !== null) {
     game.discoveredFor += STEP
     if (input.fire && game.closeup === 0 && game.discoveredFor >= RESTART_SECONDS) startRound(game)
   } else if (input.fire && ready) {
     game.sinceShot = 0
     game.kickSide = (game.random() - 0.5) * 0.6
-    game.bullet = { aim: game.aim, ground: landingDistance(game.aim), age: 0, passed: false }
+    const target = scatter(game, aim)
+    game.bullet = { aim: target, ground: landingDistance(target), age: 0, passed: false }
     events.push('shot')
   }
 
@@ -208,6 +208,13 @@ export function step(game: Game, input: Input): GameEvent[] {
   return events
 }
 
+/** Nur im Anschlag trifft der Schuss genau dort, wo das Korn hinzeigt. */
+function scatter(game: Game, { x, y }: Point): Point {
+  const reach = HIP_SPREAD * (1 - easeRaise(game.raise)) * Math.sqrt(game.random())
+  const angle = game.random() * 2 * Math.PI
+  return { x: x + Math.cos(angle) * reach, y: y + Math.sin(angle) * reach }
+}
+
 /** Die Kugel kommt zuerst an der Person vorbei und trifft sonst dahinter auf die Landschaft. */
 function fly(game: Game, bullet: Bullet): GameEvent[] {
   bullet.age += STEP
@@ -215,19 +222,19 @@ function fly(game: Game, bullet: Bullet): GameEvent[] {
   const person = distanceOf(game.person.spot.height)
   if (!bullet.passed && bullet.age >= flightSeconds(Math.min(person, ground))) {
     bullet.passed = true
-    if (hitPerson(game, bulletAt(bullet.aim, person))) {
+    if (hitPerson(game, bullet.aim)) {
       game.bullet = null
       return ['hit']
     }
   }
   if (bullet.age < flightSeconds(ground)) return []
   game.bullet = null
-  return [land(game, bulletAt(bullet.aim, ground))]
+  return [land(game, bullet.aim)]
 }
 
 function hitPerson(game: Game, point: Point): boolean {
   const { person } = game
-  if (isCovered(point) || game.escapedFor !== null) return false
+  if (isCovered(point, depthOf(person.spot)) || game.escapedFor !== null) return false
   const hit = shootPerson(person, game.time, point)
   if (!hit) return false
   const { height } = person.spot

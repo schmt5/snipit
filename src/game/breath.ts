@@ -32,7 +32,7 @@ export const createBreath = (): Breath => ({
   nextBeat: 0,
 })
 
-/** `possible` ist nur wahr, solange man durch das Zielfernrohr schaut. */
+/** `possible` ist nur wahr, solange man durch Kimme und Korn schaut. */
 export function updateBreath(
   breath: Breath,
   pressed: boolean,
