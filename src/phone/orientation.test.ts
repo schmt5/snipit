@@ -7,24 +7,28 @@ import {
   IDENTITY,
   multiply,
   OrientationFilter,
-  type Quaternion,
 } from './orientation.ts'
 
 const radians = (degrees: number) => (degrees * Math.PI) / 180
+/** Hochkant vor sich gehalten, die Rückkamera schaut geradeaus. */
+const UPRIGHT = fromRotation({ x: radians(90), y: 0, z: 0 })
 /** Nach rechts schwenken heisst von oben gesehen im Uhrzeigersinn drehen. */
 const right = (degrees: number) => fromRotation({ x: 0, y: 0, z: -radians(degrees) })
 const up = (degrees: number) => fromRotation({ x: radians(degrees), y: 0, z: 0 })
-const roll = (degrees: number) => fromRotation({ x: 0, y: radians(degrees), z: 0 })
+/** Dreht das Handy um die Achse der Kamera, zum Beispiel von hochkant nach quer. */
+const roll = (degrees: number) => fromRotation({ x: 0, y: 0, z: radians(degrees) })
+const pose = (yaw: number) => multiply(right(yaw), UPRIGHT)
 
 describe('directionOf', () => {
   it('misst Schwenken nach rechts und Neigen nach oben', () => {
-    const direction = directionOf(multiply(right(20), up(10)))
+    const direction = directionOf(multiply(multiply(right(20), up(10)), UPRIGHT))
     expect(direction.yaw).toBeCloseTo(20)
     expect(direction.pitch).toBeCloseTo(10)
   })
 
-  it('bleibt beim Kippen um die Längsachse gleich', () => {
-    const direction = directionOf(multiply(multiply(right(20), up(10)), roll(75)))
+  it('ist quer und hochkant gleich', () => {
+    const upright = multiply(multiply(right(20), up(10)), UPRIGHT)
+    const direction = directionOf(multiply(upright, roll(90)))
     expect(direction.yaw).toBeCloseTo(20)
     expect(direction.pitch).toBeCloseTo(10)
   })
@@ -45,10 +49,11 @@ describe('OrientationFilter', () => {
     const yaws: number[] = []
     for (let i = 1; i <= seconds * HERTZ; i++) {
       const time = i / HERTZ
-      filter.correct(right(rounded(yawAt(time))), time)
+      filter.correct(pose(rounded(yawAt(time))), time)
       const speed = (yawAt(time) - yawAt(time - 1 / HERTZ)) * HERTZ + bias
-      const pose = filter.turn({ x: 0, y: 0, z: -radians(rounded(speed)) }, time)
-      if (pose) yaws.push(directionOf(pose).yaw)
+      // Hochkant zeigt die y-Achse des Geräts nach oben
+      const turned = filter.turn({ x: 0, y: -radians(rounded(speed)), z: 0 }, time)
+      if (turned) yaws.push(directionOf(turned).yaw)
     }
     return yaws
   }
@@ -69,10 +74,9 @@ describe('OrientationFilter', () => {
     const filter = new OrientationFilter()
     filter.correct(IDENTITY, 0)
     expect(filter.turn({ x: 0, y: 0, z: 5 }, 3)).toBeNull()
-    const after: Quaternion = right(30)
-    filter.correct(after, 3.01)
-    const pose = filter.turn({ x: 0, y: 0, z: 0 }, 3.02)
-    expect(directionOf(pose!).yaw).toBeCloseTo(30)
+    filter.correct(pose(30), 3.01)
+    const turned = filter.turn({ x: 0, y: 0, z: 0 }, 3.02)
+    expect(directionOf(turned!).yaw).toBeCloseTo(30)
   })
 
   it('bleibt bei zufälligem Rauschen in der Nähe der wahren Richtung', () => {

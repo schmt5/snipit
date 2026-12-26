@@ -1,9 +1,10 @@
 import { SCOPE_ZOOM, STEP } from '../../game/game.ts'
 import { WORLD, type Point } from '../../game/terrain.ts'
+import { drawMarkers } from '../drawMarkers.ts'
 import { listenToPhone } from '../link.ts'
 import type { PhoneMessage } from '../messages.ts'
 import { PhoneAim, SCREEN_WIDTH_CM, type PhoneAimSettings } from '../phoneAim.ts'
-import { PhoneStats, type Drift } from '../phoneStats.ts'
+import { PhoneStats } from '../phoneStats.ts'
 import { loadSettings, saveSettings } from '../settingsStorage.ts'
 
 export interface RangeState {
@@ -12,7 +13,12 @@ export interface RangeState {
   rate: number | null
   longestGap: number | null
   jitter: number | null
-  drifts: readonly Drift[]
+  /** Kamerabilder mit allen Farbpunkten pro Sekunde. */
+  sightRate: number | null
+  /** Abweichung der Kamera vom Gyroskop in Millimetern auf dem Bildschirm. */
+  miss: number | null
+  /** Anteile, mit denen das Kamerabild kurz und lang nachhinkt. */
+  lags: readonly number[] | null
 }
 
 /** Die Oberfläche zeigt Messwerte nur viermal pro Sekunde, sonst wären sie unlesbar. */
@@ -44,7 +50,9 @@ export class Range {
     rate: null,
     longestGap: null,
     jitter: null,
-    drifts: [],
+    sightRate: null,
+    miss: null,
+    lags: null,
   }
 
   readonly subscribe = (listener: () => void) => {
@@ -104,8 +112,8 @@ export class Range {
   }
 
   private receive(message: PhoneMessage): void {
-    this.stats.add(message, performance.now())
     this.aim.receive(message)
+    this.stats.add(message, performance.now(), this.aim.pointer.miss)
   }
 
   private zoom(): number {
@@ -145,18 +153,23 @@ export class Range {
     ctx.restore()
 
     cross(ctx, this.point, 26, 2, '#ffd166')
+    if (this.state.connected) drawMarkers(ctx)
   }
 
   private publishStats(now: number): void {
     this.lastStats = now
     const { stats } = this
     const connected = stats.isConnected(now)
+    const sighted = connected && stats.isSighted(now)
+    const millimetres = (this.aim.sceneWidthCm * 10) / WORLD.width
     this.update({
       connected,
       rate: connected ? stats.rate() : null,
       longestGap: connected ? stats.longestGap() : null,
       jitter: connected ? stats.jitter() : null,
-      drifts: [...stats.drifts],
+      sightRate: sighted ? stats.sightRate() : null,
+      miss: sighted ? stats.miss()! * millimetres : null,
+      lags: sighted ? this.aim.pointer.lags() : null,
     })
   }
 

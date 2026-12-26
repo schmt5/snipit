@@ -10,11 +10,15 @@ export interface Ball {
 
 export type Detection = PerBall<Ball | null>
 
+/** Grenzen für den Durchmesser als Anteil der Bildbreite. */
+export interface Limits {
+  min: number
+  max: number
+}
+
 /** Raster der groben Suche. Jedes zweite Pixel reicht, um die Kugeln zu finden. */
 const STEP = 2
-/** Grenzen für den Durchmesser als Anteil der Bildbreite. */
-const MIN_DIAMETER = 0.008
-const MAX_DIAMETER = 0.16
+const BALL_LIMITS: Limits = { min: 0.008, max: 0.16 }
 /** Mindestwerte für die Form. Ein voller Kreis hat bei beiden den Wert 1. */
 const MIN_ASPECT = 0.6
 const MIN_FILL = 0.6
@@ -31,6 +35,17 @@ interface Region {
 
 /** Sucht die vier Kugeln. Fehlt eine Kugel, ist ihr Wert null. */
 export function detectBalls(image: ImageData, table: ColorTable): Detection {
+  const discs = findDiscs(image, table, BALL_LIMITS, 1)
+  return perBall((id) => discs[id][0] ?? null)
+}
+
+/** Sucht runde Flächen in den vier Farben, je Farbe höchstens `count` und die beste zuerst. */
+export function findDiscs(
+  image: ImageData,
+  table: ColorTable,
+  limits: Limits,
+  count: number,
+): PerBall<Ball[]> {
   const { data, width, height } = image
   const columns = Math.floor(width / STEP)
   const rows = Math.floor(height / STEP)
@@ -42,21 +57,22 @@ export function detectBalls(image: ImageData, table: ColorTable): Detection {
     }
   }
 
-  const best = perBall<{ region: Region; score: number } | null>(() => null)
+  const found = perBall<{ region: Region; score: number }[]>(() => [])
   const stack: number[] = []
   for (let start = 0; start < mask.length; start++) {
     const color = mask[start]
     if (color === 0) continue
     const region = takeRegion(mask, columns, start, color, stack)
-    const score = scoreRegion(region, columns)
-    const id = BALL_IDS[color - 1]
-    if (score > (best[id]?.score ?? 0)) best[id] = { region, score }
+    const score = scoreRegion(region, columns, limits)
+    if (score > 0) found[BALL_IDS[color - 1]].push({ region, score })
   }
 
-  return perBall((id) => {
-    const found = best[id]
-    return found && refine(image, table, found.region, BALL_IDS.indexOf(id) + 1)
-  })
+  return perBall((id) =>
+    found[id]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, count)
+      .map(({ region }) => refine(image, table, region, BALL_IDS.indexOf(id) + 1)),
+  )
 }
 
 /** Sammelt eine zusammenhängende Fläche ein und löscht sie aus der Maske. */
@@ -108,11 +124,11 @@ function takeRegion(
 }
 
 /** Bewertet Grösse und Kreisform. 0 heisst: kann keine Kugel sein. */
-function scoreRegion(region: Region, columns: number): number {
+function scoreRegion(region: Region, columns: number, { min, max }: Limits): number {
   const w = region.maxX - region.minX + 1
   const h = region.maxY - region.minY + 1
   const diameter = Math.max(w, h)
-  if (diameter < columns * MIN_DIAMETER || diameter > columns * MAX_DIAMETER) return 0
+  if (diameter < columns * min || diameter > columns * max) return 0
 
   const aspect = Math.min(w, h) / diameter
   // Zeilenränder statt Pixelzahl, damit Glanzlichter in der Mitte nicht stören.

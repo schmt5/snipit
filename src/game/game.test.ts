@@ -17,15 +17,24 @@ import {
   type Input,
 } from './game.ts'
 import { bulletAt, distanceOf, dropAt, flightSeconds, landingDistance, ZERO_METRES } from './ballistics.ts'
-import { surfaceAt } from './scenery.ts'
-import { deckY, groundAt, isCovered, personHeight, SPOTS, toAimArea, type Point } from './terrain.ts'
+import { propAt, surfaceAt } from './scenery.ts'
+import { deckY, groundAt, isCovered, personHeight, SPOTS, toAimArea, type Point, type Spot } from './terrain.ts'
 import { reactionTime, type Zone } from './falls.ts'
-import { fleeSpeed, poseOf } from './person.ts'
+import { GAIT_SPEED } from './gait.ts'
+import { createPerson, poseOf, scare, shootPerson, speedOf, type Pose } from './person.ts'
+import { RANGE } from './stroll.ts'
 
 const SKY = { x: 800, y: 50 }
 
 /** Neues Spiel mit dem Zielfernrohr am Auge, weil man nur so schiessen kann. */
 const createGame = (seed: number): Game => ({ ...createNewGame(seed), scoped: true, scope: 1 })
+
+/** Neues Spiel mit der Person an diesem Platz. */
+function createGameAt(spot: Spot, direction: 1 | -1 = 1, seed = 2): Game {
+  const game = createGame(seed)
+  game.person = createPerson(spot, direction, game.random)
+  return game
+}
 
 /** Tasten gelten nur im ersten Zeittakt, wie bei der echten Eingabe. */
 function run(game: Game, seconds: number, first: Partial<Input> = {}): GameEvent[] {
@@ -41,6 +50,12 @@ const shoot = (game: Game, { x, y }: Point, seconds = 1) =>
   run(game, seconds, { aim: { x, y: y - dropAt(distance(game)) }, fire: true })
 const flight = (game: Game) => flightSeconds(distance(game))
 const headOf = (game: Game) => poseOf(game.person, game.time).head
+
+/** Wartet, bis die Person mindestens eine Sekunde lang still steht. */
+function untilStanding(game: Game): void {
+  const rest = () => (game.person.stroll ? game.person.stroll.pause - game.person.stroll.age : 0)
+  while (rest() < 1) run(game, STEP)
+}
 
 describe('Schuss', () => {
   it('trifft die Person nach der Flugzeit', () => {
@@ -73,9 +88,8 @@ describe('Schuss', () => {
   })
 
   it('schlägt den Lauf hoch, der bis zum Einschlag fast zurück ist', () => {
-    const game = createGame(1)
     // Vorne ist die Flugzeit am kürzesten
-    game.person.spot = SPOTS[0]
+    const game = createGameAt(SPOTS[0])
     shoot(game, SKY, 0.06)
     expect(recoil(game).y).toBeLessThan(-10)
     run(game, flight(game) - 0.06)
@@ -86,11 +100,6 @@ describe('Schuss', () => {
 describe('Schwerkraft', () => {
   /** Zeigt genau auf den Punkt, ohne höher zu halten. */
   const shootStraight = (game: Game, aim: Point) => run(game, 1, { aim, fire: true })
-  const at = (spot: (typeof SPOTS)[number]) => {
-    const game = createGame(1)
-    Object.assign(game.person, { spot, x: spot.x })
-    return game
-  }
   const byDistance = [...SPOTS].sort((a, b) => b.height - a.height)
 
   it('zieht den Schuss mit der Distanz immer stärker nach unten', () => {
@@ -104,29 +113,29 @@ describe('Schwerkraft', () => {
   })
 
   it('trifft vorne den Kopf, auf den man zielt', () => {
-    const game = at(byDistance[0])
+    const game = createGameAt(byDistance[0])
     expect(shootStraight(game, headOf(game))).toContain('hit')
     expect(game.person.hit?.zone).toBe('head')
   })
 
   it('trifft hinten tiefer, wenn man nicht höher hält', () => {
-    const straight = at(byDistance.at(-1)!)
+    const straight = createGameAt(byDistance.at(-1)!)
     shootStraight(straight, headOf(straight))
     expect(straight.person.hit?.zone).not.toBe('head')
 
-    const higher = at(byDistance.at(-1)!)
+    const higher = createGameAt(byDistance.at(-1)!)
     shoot(higher, headOf(higher))
     expect(higher.person.hit?.zone).toBe('head')
   })
 
   it('braucht für lange Schüsse mehr Zeit', () => {
-    const [near, far] = [at(byDistance[0]), at(byDistance.at(-1)!)]
+    const [near, far] = [createGameAt(byDistance[0]), createGameAt(byDistance.at(-1)!)]
     expect(flight(far)).toBeGreaterThan(flight(near) * 2)
     expect(shoot(far, headOf(far), flight(near) * 2)).toEqual(['shot'])
   })
 
   it('schlägt auch neben der Person tiefer ein', () => {
-    const game = at(byDistance[0])
+    const game = createGameAt(byDistance[0])
     const aim = { x: 1200, y: 262 }
     run(game, 0.7, { aim, fire: true })
     expect(game.impacts).toHaveLength(1)
@@ -165,6 +174,8 @@ describe('Einschlag', () => {
   })
 })
 
+const FIRM = ['sand', 'grass', 'wood']
+
 describe('Zielperson', () => {
   it('steht nach einem Treffer an einem anderen Platz wieder da', () => {
     const game = createGame(4)
@@ -174,13 +185,14 @@ describe('Zielperson', () => {
       run(game, 5)
       expect(game.person.spot).not.toBe(before)
       expect(game.person.hit).toBeNull()
+      untilStanding(game)
     }
   })
 
   it('steht und flieht überall auf festem Boden', () => {
-    for (const spot of SPOTS) {
-      for (let x = spot.x; x <= spot.coverX; x += 5) {
-        expect(['sand', 'grass', 'wood']).toContain(surfaceAt({ x, y: groundAt(spot, x) }))
+    for (const { x: from, coverX, ground } of SPOTS) {
+      for (let x = Math.min(from, coverX); x <= Math.max(from, coverX); x += 5) {
+        expect(FIRM).toContain(surfaceAt({ x, y: ground(x) }))
       }
     }
   })
@@ -188,6 +200,7 @@ describe('Zielperson', () => {
   it('verhält sich mit gleichem Startwert gleich', () => {
     const play = () => {
       const game = createGame(9)
+      run(game, 30)
       for (let i = 0; i < 5; i++) shoot(game, headOf(game), 5)
       return JSON.stringify(game)
     }
@@ -210,22 +223,41 @@ function pointOn(game: Game, zone: Zone, side = 1): Point {
 
 const ZONES: Zone[] = ['head', 'chest', 'belly', 'arm', 'leg']
 
+const pointsOf = ({ head, neck, hip, arms, legs }: Pose) => [head, neck, hip, ...arms.flat(), ...legs.flat()]
+
+/** Weiteste Bewegung eines Körperpunkts zwischen zwei Haltungen, in Körpergrössen. */
+function widestMove(before: Pose, after: Pose, height: number): number {
+  const previous = pointsOf(before)
+  return Math.max(...pointsOf(after).map((p, i) => Math.hypot(p.x - previous[i].x, p.y - previous[i].y))) / height
+}
+
+/** Höhe des tieferen Fusses über dem Boden, in Körpergrössen. */
+const footHeight = ({ legs }: Pose, { ground, height }: Spot) =>
+  Math.min(...legs.flat().map(({ x, y }) => ground(x) - y)) / height
+
 /** Spielt die laufende Reaktion ab und prüft, dass nichts springt oder im Boden steckt. */
 function watchReaction(game: Game) {
   const { spot, hit } = game.person
-  const pointsOf = () => {
-    const pose = poseOf(game.person, game.time)
-    return [pose.head, pose.neck, pose.hip, ...pose.arms.flat(), ...pose.legs.flat()]
-  }
-  let previous = pointsOf()
+  let previous = poseOf(game.person, game.time)
   for (let t = hit!.age; t < reactionTime(hit!.reaction) + 0.5; t += STEP) {
     run(game, STEP)
-    const points = pointsOf()
-    for (const [i, p] of points.entries()) {
-      expect(p.y).toBeLessThan(spot.y + 0.001 + spot.height * 0.02)
-      expect(Math.hypot(p.x - previous[i].x, p.y - previous[i].y)).toBeLessThan(spot.height * 0.1)
-    }
-    previous = points
+    const pose = poseOf(game.person, game.time)
+    for (const p of pointsOf(pose)) expect(p.y).toBeLessThan(spot.y + 0.001 + spot.height * 0.02)
+    expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.1)
+    previous = pose
+  }
+}
+
+/** Wartet, bis die Person im Gebüsch ist, und prüft, dass sie ohne Sprünge und mit den Füssen am Boden flieht. */
+function watchFlight(game: Game) {
+  const { spot } = game.person
+  let previous = poseOf(game.person, game.time)
+  while (game.escapedFor === null) {
+    run(game, STEP)
+    const pose = poseOf(game.person, game.time)
+    expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.1)
+    expect(Math.abs(footHeight(pose, spot))).toBeLessThan(0.06)
+    previous = pose
   }
 }
 
@@ -354,11 +386,8 @@ describe('Treffer', () => {
 describe('Flucht', () => {
   /** Verletzt und wartet, bis die Person unterwegs ist. */
   const fleeing = (zone: Zone, side = 1, spot = SPOTS[1]) => {
-    const game = createGame(2)
-    game.person.spot = spot
-    game.person.x = spot.x
-    hitZone(zone, side, game)
-    while (fleeSpeed(game.person) < spot.height * 0.3) run(game, STEP)
+    const game = hitZone(zone, side, createGameAt(spot))
+    while (speedOf(game.person) < spot.height * 0.3) run(game, STEP)
     return game
   }
 
@@ -388,24 +417,12 @@ describe('Flucht', () => {
 
   it('läuft ohne Sprünge und mit den Füssen am Boden', () => {
     for (const zone of ['arm', 'belly', 'leg'] as const) {
-      for (const side of SIDES) {
-        const game = hitZone(zone, side)
-        let previous = poseOf(game.person, game.time)
-        while (game.escapedFor === null) {
-          run(game, STEP)
-          const pose = poseOf(game.person, game.time)
-          const { height } = game.person.spot
-          expect(Math.hypot(pose.head.x - previous.head.x, pose.head.y - previous.head.y)).toBeLessThan(height * 0.1)
-          const lowest = Math.max(...pose.legs.flat().map((p) => p.y))
-          expect(Math.abs(lowest - groundAt(game.person.spot, pose.hip.x))).toBeLessThan(height * 0.06)
-          previous = pose
-        }
-      }
+      for (const side of SIDES) watchFlight(hitZone(zone, side))
     }
   })
 
   it.each(['arm', 'leg'] as const)('trifft Fliehende (%s) nur mit Vorhalt', (zone) => {
-    const lead = (game: Game) => fleeSpeed(game.person) * game.person.direction * flight(game)
+    const lead = (game: Game) => speedOf(game.person) * game.person.direction * flight(game)
     const torso = (game: Game) => {
       const { neck, hip } = poseOf(game.person, game.time)
       return { x: (neck.x + hip.x) / 2, y: (neck.y + hip.y) / 2 }
@@ -427,8 +444,163 @@ describe('Flucht', () => {
   it('hinter dem Gebüsch ist die Person geschützt', () => {
     const game = createGame(2)
     game.person.x = game.person.spot.coverX
+    // Ruhig umhergehend wäre sie gleich wieder an ihrem Platz
+    game.person.stroll = null
     expect(shoot(game, poseOf(game.person, game.time).hip, flight(game) + 0.05)).toEqual(['shot', 'grass'])
     expect(game.person.wounds).toEqual([])
+  })
+})
+
+describe('Umhergehen', () => {
+  /** Wartet, bis die Person in vollem Gang ist. */
+  const untilWalking = (game: Game) => {
+    while (speedOf(game.person) < GAIT_SPEED.walk * game.person.spot.height * 0.99) run(game, STEP)
+  }
+  /** Wartet, bis sie so weit vom Platz weg steht, in Doppelschritten. */
+  const untilStop = (game: Game, stop: number) => {
+    while (game.person.stroll?.from !== stop) run(game, STEP)
+  }
+
+  it('führt überall über festen Boden, und nichts steht vor der Person', () => {
+    for (const spot of SPOTS) {
+      const game = createGameAt(spot)
+      const xs = [RANGE.min, RANGE.max].map((stop) => {
+        untilStop(game, stop)
+        return game.person.x
+      })
+      expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(2 * spot.height)
+      for (let x = Math.min(...xs); x <= Math.max(...xs); x += 3) {
+        const y = groundAt(spot, x)
+        expect(FIRM).toContain(surfaceAt({ x, y }))
+        expect(toAimArea({ x, y })).toEqual({ x, y })
+        for (const side of [-0.4, -0.2, 0, 0.2, 0.4]) {
+          for (const up of [0.05, 0.25, 0.5, 0.75, 1]) {
+            const point = { x: x + side * spot.height, y: y - up * spot.height }
+            expect(isCovered(point)).toBe(false)
+            expect(propAt(point)?.foot ?? 0).toBeLessThanOrEqual(y + 1)
+          }
+        }
+      }
+    }
+  })
+
+  it('geht vorwärts und ohne Sprünge, und der Fuss am Boden rutscht nicht', () => {
+    for (const spot of SPOTS) {
+      const game = createGameAt(spot)
+      let previous = poseOf(game.person, game.time)
+      let planted = { leg: -1, x: 0 }
+      for (let t = 0; t < 60; t += STEP) {
+        const { x } = game.person
+        run(game, STEP)
+        const pose = poseOf(game.person, game.time)
+        if (speedOf(game.person) > 0) expect(Math.sign(game.person.x - x)).toBe(pose.facing)
+        expect(widestMove(previous, pose, spot.height)).toBeLessThan(0.03)
+        expect(Math.abs(footHeight(pose, spot))).toBeLessThan(0.01)
+        previous = pose
+
+        const feet = pose.legs.map(([, , foot]) => foot)
+        const leg = spot.ground(feet[0].x) - feet[0].y < spot.ground(feet[1].x) - feet[1].y ? 0 : 1
+        // Beim Umdrehen am Ort dürfen sich die Füsse bewegen
+        if (leg !== planted.leg || speedOf(game.person) === 0) planted = { leg, x: feet[leg].x }
+        expect(Math.abs(feet[leg].x - planted.x)).toBeLessThan(spot.height * 0.03)
+      }
+    }
+  })
+
+  it('trifft in der Pause den Kopf, im Gehen nur mit Vorhalt', () => {
+    for (const spot of SPOTS) {
+      const standing = createGameAt(spot)
+      untilWalking(standing)
+      untilStanding(standing)
+      shoot(standing, headOf(standing), flight(standing) + 0.05)
+      expect(standing.person.hit).toMatchObject({ zone: 'head' })
+
+      const direct = createGameAt(spot)
+      untilWalking(direct)
+      shoot(direct, headOf(direct), flight(direct) + 0.05)
+      expect(direct.person.hit).toBeNull()
+
+      const leading = createGameAt(spot)
+      untilWalking(leading)
+      const { x, y } = headOf(leading)
+      const lead = speedOf(leading.person) * leading.person.direction * flight(leading)
+      shoot(leading, { x: x + lead, y }, flight(leading) + 0.05)
+      expect(leading.person.hit).toMatchObject({ zone: 'head' })
+    }
+  })
+
+  it('steht dazwischen lange genug zum Zielen, schaut sich um und schöpft keinen Verdacht', () => {
+    const game = createGame(2)
+    const pauses: { seconds: number; facings: number[] }[] = []
+    let isStanding = false
+    for (let t = 0; t < 300; t += STEP) {
+      const wasStanding = isStanding
+      isStanding = speedOf(game.person) === 0
+      if (isStanding && !wasStanding) pauses.push({ seconds: 0, facings: [] })
+      if (isStanding) {
+        pauses.at(-1)!.seconds += STEP
+        pauses.at(-1)!.facings.push(poseOf(game.person, game.time).facing)
+      }
+      run(game, STEP)
+    }
+    // Die letzte ist vielleicht noch nicht zu Ende
+    pauses.pop()
+    expect(pauses.length).toBeGreaterThan(20)
+    for (const { seconds, facings } of pauses) {
+      expect(seconds).toBeGreaterThan(3.9)
+      expect(facings).toContain(1)
+      expect(facings).toContain(-1)
+    }
+    expect(game).toMatchObject({ attention: 0, person: { flight: null, wounds: [] } })
+  })
+
+  it('geht bei Treffern und nahen Schüssen ohne Sprung in Reaktion und Flucht über', () => {
+    /** Lässt die Person so lange umhergehen, dann passiert ihr etwas. */
+    const surprise = (wait: number, act: (game: Game) => void) => {
+      const game = createGameAt(SPOTS[2], 1, 6)
+      run(game, wait)
+      const before = poseOf(game.person, game.time)
+      act(game)
+      expect(widestMove(before, poseOf(game.person, game.time), 1)).toBeCloseTo(0)
+      return { game, facing: before.facing }
+    }
+    const caughtTurning = new Set<number>()
+    // Zu vielen Zeitpunkten, damit Stehen, Umdrehen, Anlaufen, Gehen und Anhalten vorkommen
+    for (let i = 0; i < 70; i++) {
+      const wait = 0.1 + i * 0.2
+      const side = i % 2
+      for (const zone of ['head', 'chest', 'arm', 'leg'] as const) {
+        const { game, facing } = surprise(wait, (game) => {
+          expect(shootPerson(game.person, game.time, pointOn(game, zone, side))).not.toBeNull()
+        })
+        // Der Einschlag selbst reisst Arme und Beine absichtlich ruckartig weg
+        run(game, 0.05)
+        // Trifft es sie beim Umdrehen, fällt sie zur näheren Seite
+        expect(Math.sign(poseOf(game.person, game.time).facing)).toBe(Math.sign(facing))
+        if (Math.abs(facing) < 1) caughtTurning.add(Math.sign(facing))
+        watchReaction(game)
+      }
+      watchFlight(surprise(wait, (game) => scare(game.person, game.time, headOf(game))).game)
+    }
+    expect(caughtTurning).toEqual(new Set([1, -1]))
+  })
+
+  it('lässt nahe am Gebüsch Zeit für einen zweiten Schuss und führt am anderen Ende nicht zur Entdeckung', () => {
+    for (const spot of SPOTS) {
+      const near = createGameAt(spot)
+      untilStop(near, RANGE.max)
+      hitZone('arm', 1, near)
+      while (near.closeup > 0) run(near, STEP)
+      const start = near.time
+      while (near.escapedFor === null) run(near, STEP)
+      expect(near.time - start).toBeGreaterThan(4)
+
+      const far = createGameAt(spot)
+      untilStop(far, RANGE.min)
+      hitZone('leg', 1, far)
+      while (far.escapedFor === null) run(far, STEP)
+      expect(far.attention).toBeLessThan(1)
+    }
   })
 })
 
@@ -448,6 +620,7 @@ describe('Aufmerksamkeit', () => {
     const game = createGame(1)
     missBy(game, 2.5, 2)
     expect(game.person.flight).toBeNull()
+    untilStanding(game)
     shoot(game, headOf(game), 3)
     expect(game).toMatchObject({ attention: 0, kills: 1 })
   })
@@ -482,31 +655,17 @@ describe('Aufmerksamkeit', () => {
   it('läuft erschrocken ohne Sprünge und mit den Füssen am Boden', () => {
     for (const spot of SPOTS) {
       for (const direction of [1, -1] as const) {
-        const game = createGame(2)
-        Object.assign(game.person, { spot, x: spot.x, direction })
+        const game = createGameAt(spot, direction)
         missBy(game, 0.8, flight(game) + 0.05)
-        let previous = poseOf(game.person, game.time)
-        while (game.escapedFor === null) {
-          run(game, STEP)
-          const pose = poseOf(game.person, game.time)
-          for (const [a, b] of [[pose.head, previous.head], [pose.legs[0][2], previous.legs[0][2]], [pose.arms[1][2], previous.arms[1][2]]]) {
-            expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeLessThan(spot.height * 0.1)
-          }
-          const lowest = Math.max(...pose.legs.flat().map((p) => p.y - groundAt(spot, p.x)))
-          expect(Math.abs(lowest)).toBeLessThan(spot.height * 0.06)
-          previous = pose
-        }
+        watchFlight(game)
       }
     }
   })
 
   it('füllt sich ganz, sobald jemand entkommt, und die Runde ist verloren', () => {
     for (const spot of SPOTS) {
-      const wounded = createGame(2)
-      Object.assign(wounded.person, { spot, x: spot.x })
-      hitZone('leg', 1, wounded)
-      const scared = createGame(2)
-      Object.assign(scared.person, { spot, x: spot.x })
+      const wounded = hitZone('leg', 1, createGameAt(spot))
+      const scared = createGameAt(spot)
       missBy(scared, 0.8)
       for (const game of [wounded, scared]) {
         untilEscape(game)

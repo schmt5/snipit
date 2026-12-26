@@ -132,10 +132,11 @@ function crease(ctx: Context, height: number, color: string, a: Point, b: Point)
 
 function drawLeg(ctx: Context, [hip, knee, foot]: Point[], facing: number, height: number, color: string): void {
   const width = 2 * LEG_RADIUS * height
-  // Der Stiefel steht quer zum Schienbein, bei flach liegendem Bein ist er gestreckt
+  // Der Stiefel bleibt flach auf dem Boden, bis sich die Ferse hebt. Bei flach liegendem Bein ist er gestreckt
   const forward = facing < 0 ? -1 : 1
   const shin = Math.atan2((foot.x - knee.x) * forward, foot.y - knee.y)
-  const toe = shin + (Math.PI / 2) * Math.min(1, Math.max(0, 1 + shin / 1.4))
+  const raised = Math.max(0, -shin - 0.35)
+  const toe = Math.PI / 2 + (shin > 0 ? shin : -Math.min(raised * 2.6, Math.PI / 2 - shin))
   const tip = {
     x: foot.x + Math.sin(toe) * 0.07 * height * forward,
     y: foot.y + Math.cos(toe) * 0.07 * height,

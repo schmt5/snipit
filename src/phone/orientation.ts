@@ -1,6 +1,6 @@
 import type { Vec3 } from '../rig/geometry.ts'
 
-/** Drehung vom Gerät in den Raum. Im Gerät zeigt y zur Oberkante, im Raum zeigt z nach oben. */
+/** Drehung vom Gerät in den Raum. Im Gerät zeigt z aus dem Bildschirm heraus, im Raum nach oben. */
 export interface Quaternion {
   x: number
   y: number
@@ -8,7 +8,7 @@ export interface Quaternion {
   w: number
 }
 
-/** Wohin die Oberkante des Handys zeigt, in Grad. */
+/** Wohin die Rückkamera des Handys schaut, in Grad. */
 export interface Direction {
   /** Nach rechts positiv, von -180 bis 180. Der Nullpunkt ist beliebig. */
   yaw: number
@@ -47,11 +47,11 @@ function toRotation({ x, y, z, w }: Quaternion): Vec3 {
   return { x: x * scale, y: y * scale, z: z * scale }
 }
 
-/** Kippen um die eigene Längsachse ändert das Ergebnis nicht. */
+/** Blickrichtung der Rückkamera. Ob das Handy quer oder hochkant steht, spielt keine Rolle. */
 export function directionOf({ x, y, z, w }: Quaternion): Direction {
-  const east = 2 * (x * y - w * z)
-  const north = 1 - 2 * (x * x + z * z)
-  const up = 2 * (y * z + w * x)
+  const east = -2 * (x * z + w * y)
+  const north = 2 * (w * x - y * z)
+  const up = 2 * (x * x + y * y) - 1
   return {
     yaw: Math.atan2(east, north) * DEGREES,
     pitch: Math.atan2(up, Math.hypot(east, north)) * DEGREES,

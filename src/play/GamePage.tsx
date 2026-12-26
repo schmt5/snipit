@@ -4,7 +4,7 @@ import { PairingCode } from '../phone/PairingCode.tsx'
 
 export function GamePage() {
   const playing = useSyncExternalStore(runner.subscribe, runner.isPlaying)
-  const phoneConnected = useSyncExternalStore(runner.subscribe, runner.isPhoneConnected)
+  const phone = useSyncExternalStore(runner.subscribe, runner.getPhoneState)
   const stage = useRef<HTMLDivElement>(null)
 
   const startFullscreen = async () => {
@@ -36,13 +36,15 @@ export function GamePage() {
             <dt>Pause</dt>
             <dd>Esc</dd>
           </dl>
-          {phoneConnected && (
+          {phone !== 'missing' && (
             <p role="status">
-              Handy verbunden. Auf die Mitte des Bildschirms zeigen und «Zentrieren» drücken.
+              {phone === 'sighted'
+                ? 'Handy verbunden, es sieht alle vier Farbpunkte.'
+                : 'Handy verbunden. Halte es quer, sodass die Kamera alle vier Farbpunkte sieht.'}
             </p>
           )}
           {/* Die Verbindung zum Handy gibt es bisher nur im Entwicklungsserver */}
-          {import.meta.env.DEV && !phoneConnected && (
+          {import.meta.env.DEV && phone === 'missing' && (
             <details>
               <summary>Mit dem Handy zielen</summary>
               <Suspense>

@@ -2,7 +2,8 @@ import type { AimSource } from '../game/aimSource.ts'
 import { scopeAmount, STEP, type Input } from '../game/game.ts'
 import { toAimArea, WORLD, type Point } from '../game/terrain.ts'
 import type { PhoneMessage } from './messages.ts'
-import { angleBetween, type Direction } from './orientation.ts'
+import type { Direction } from './orientation.ts'
+import { Pointer } from './pointer.ts'
 
 /** Breite des ganzen Bildschirms. Gilt für ein MacBook mit 14 Zoll. */
 export const SCREEN_WIDTH_CM = 30
@@ -10,13 +11,14 @@ const CENTER: Point = { x: WORLD.width / 2, y: WORLD.height / 2 }
 
 /** Glättet Zittern und ungleichmässig eintreffende Daten. In Sekunden. */
 const LAG = 0.035
-/** Sekunden, in denen das Fadenkreuz nach dem Zielfernrohr wieder dorthin wandert, wohin das Handy zeigt. */
+/**
+ * Sekunden, in denen das Fadenkreuz dorthin wandert, wohin das Handy zeigt: nach dem Zielfernrohr und wenn
+ * die Farbpunkte eine Abweichung zeigen.
+ */
 const RETURN = 0.15
-/** Weiter zur Seite schneidet der Lauf die Ebene des Bildschirms kaum noch. */
-const MAX_ANGLE = 80
 
 export interface PhoneAimSettings {
-  /** Vom Handy bis zum Bildschirm. */
+  /** Vom Handy bis zum Bildschirm. Gilt nur, bis das Handy die Farbpunkte zum ersten Mal sieht. */
   distanceCm: number
   /** So viel langsamer bewegt sich der Zielpunkt im Zielfernrohr. */
   scopeDamping: number
@@ -24,18 +26,15 @@ export interface PhoneAimSettings {
 
 export const DEFAULT_SETTINGS: PhoneAimSettings = { distanceCm: 60, scopeDamping: 4 }
 
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-const tan = (degrees: number) => Math.tan((clamp(degrees, -MAX_ANGLE, MAX_ANGLE) * Math.PI) / 180)
-
-/** Rechnet die Richtung des Handys in einen Zielpunkt um. Kennt weder Browser noch Verbindung. */
+/** Macht aus den Nachrichten des Handys einen Zielpunkt. Kennt weder Browser noch Verbindung. */
 export class PhoneAim implements AimSource {
   settings: PhoneAimSettings
   /** Breite der Szene auf dem Bildschirm. In einem Fenster ist sie kleiner als im Vollbild. */
   sceneWidthCm = SCREEN_WIDTH_CM
+  readonly pointer = new Pointer()
   private direction: Direction | null = null
-  private zero: Direction | null = null
-  /** Wohin das Handy zeigt. Kann ausserhalb der Szene liegen. */
-  private pointed: Point = { ...CENTER }
+  /** Richtung im letzten Takt. */
+  private before: Direction | null = null
   private hand: Point = { ...CENTER }
   private barrel: Point = { ...CENTER }
   private shot: Direction | null = null
@@ -50,8 +49,10 @@ export class PhoneAim implements AimSource {
     switch (message.type) {
       case 'aim':
         this.direction = message.direction
-        // Bis zum ersten Zentrieren gilt die erste Richtung als Mitte
-        this.zero ??= message.direction
+        this.pointer.turn(message.time / 1000, message.direction)
+        break
+      case 'sight':
+        this.pointer.see(message.time / 1000, message.corners)
         break
       case 'center':
         this.center(message.direction)
@@ -74,27 +75,21 @@ export class PhoneAim implements AimSource {
     this.toggleScope = !this.toggleScope
   }
 
-  /** Abweichung vom Nullpunkt in Grad. */
-  offset(direction: Direction): Direction | null {
-    if (!this.zero) return null
-    return {
-      yaw: angleBetween(this.zero.yaw, direction.yaw),
-      pitch: direction.pitch - this.zero.pitch,
-    }
-  }
-
   read(_seconds: number, zoom: number): Input {
     const scoped = scopeAmount(zoom)
     const gain = this.settings.scopeDamping ** -scoped
-    const before = this.pointed
-    if (this.direction) this.pointed = this.pointAt(this.direction)
+    this.pointer.assumedReach = (this.settings.distanceCm * WORLD.width) / this.sceneWidthCm
+    const pointed = this.pointAt(this.direction)
+    const turnedFrom = this.pointAt(this.before)
+    this.before = this.direction
 
-    // Im Zielfernrohr zählt nur die gedämpfte Bewegung, ohne Zielfernrohr die Richtung selbst
+    // Drehungen wirken sofort, im Zielfernrohr gedämpft. Verschiebt sich die Hand, merken das nur die
+    // Farbpunkte. Das gleicht sich ohne Zielfernrohr weich aus. Im Zielfernrohr stört es beim Halten
     const back = (1 - scoped) * (1 - Math.exp(-STEP / RETURN))
-    this.hand.x += (this.pointed.x - before.x) * gain
-    this.hand.y += (this.pointed.y - before.y) * gain
-    this.hand.x += (this.pointed.x - this.hand.x) * back
-    this.hand.y += (this.pointed.y - this.hand.y) * back
+    this.hand.x += (pointed.x - turnedFrom.x) * gain
+    this.hand.y += (pointed.y - turnedFrom.y) * gain
+    this.hand.x += (pointed.x - this.hand.x) * back
+    this.hand.y += (pointed.y - this.hand.y) * back
     if (scoped > 0) this.hand = toAimArea(this.hand)
 
     const follow = 1 - Math.exp(-STEP / LAG)
@@ -104,8 +99,8 @@ export class PhoneAim implements AimSource {
     const aim = { ...this.barrel }
     if (this.shot) {
       const shot = this.pointAt(this.shot)
-      aim.x = this.hand.x + (shot.x - this.pointed.x) * gain
-      aim.y = this.hand.y + (shot.y - this.pointed.y) * gain
+      aim.x = this.hand.x + (shot.x - pointed.x) * gain
+      aim.y = this.hand.y + (shot.y - pointed.y) * gain
     }
     const input = { aim: toAimArea(aim), fire: this.fire, toggleScope: this.toggleScope }
     this.shot = null
@@ -115,23 +110,13 @@ export class PhoneAim implements AimSource {
   }
 
   private center(direction: Direction): void {
-    this.zero = direction
-    this.pointed = { ...CENTER }
+    if (!this.pointer.center(direction)) return
+    this.before = this.direction
     this.hand = { ...CENTER }
     this.barrel = { ...CENTER }
   }
 
-  /** Punkt, an dem die Verlängerung des Handys den Bildschirm trifft. */
-  private pointAt(direction: Direction): Point {
-    const offset = this.offset(direction)
-    if (!offset) return { ...CENTER }
-    const reach = (this.settings.distanceCm * WORLD.width) / this.sceneWidthCm
-    const side = tan(offset.yaw)
-    return {
-      x: CENTER.x + reach * side,
-      // Schräg zur Seite ist der Weg bis zum Bildschirm länger
-      y: CENTER.y - reach * Math.hypot(1, side) * tan(offset.pitch),
-    }
+  private pointAt(direction: Direction | null): Point {
+    return direction ? this.pointer.at(direction) : CENTER
   }
 }
-

@@ -10,7 +10,8 @@ import {
   type Swap,
   type Zone,
 } from './falls.ts'
-import { GAIT_CYCLE, GAIT_SPEED, gaitAngles, type Gait } from './gait.ts'
+import { GAIT_CYCLE, GAIT_SPEED, gaitAngles, type FlightGait, type Gait } from './gait.ts'
+import { nextStroll, turnOf, walkOf, type Stroll } from './stroll.ts'
 import { groundAt, type Point, type Spot } from './terrain.ts'
 
 /** Einschuss am Körper. Wandert bei jeder Bewegung mit. */
@@ -41,7 +42,7 @@ export interface Hit {
 
 /** Flucht ins nächste Gebüsch, verletzt oder erschrocken. */
 export interface Flight {
-  gait: Gait
+  gait: FlightGait
   swap: Swap
   /** Haltung, aus der die Person losläuft. */
   from: Angles
@@ -55,7 +56,7 @@ export interface Person {
   spot: Spot
   x: number
   direction: 1 | -1
-  /** Haltung zwischen zwei Treffern: stehend, oder verletzt gekrümmt oder kniend. */
+  /** Haltung, solange sie sich nicht bewegt: stehend, erschrocken erstarrt, oder verletzt gekrümmt oder kniend. */
   rest: Angles
   restSince: number
   /** Bein, auf dem die verletzte Person kniet, `null` solange sie steht. */
@@ -63,9 +64,16 @@ export interface Person {
   wounds: Wound[]
   hit: Hit | null
   flight: Flight | null
+  /** Ruhiges Umhergehen, `null` sobald sie etwas bemerkt hat. */
+  stroll: Stroll | null
 }
 
-export const createPerson = (spot: Spot, direction: 1 | -1): Person => ({
+const opposite = (direction: 1 | -1) => (direction === 1 ? -1 : 1)
+
+/** Richtung vom Platz zum Gebüsch. */
+const towardsCover = ({ x, coverX }: Spot) => (coverX > x ? 1 : -1)
+
+export const createPerson = (spot: Spot, direction: 1 | -1, random: () => number): Person => ({
   spot,
   x: spot.x,
   direction,
@@ -75,6 +83,7 @@ export const createPerson = (spot: Spot, direction: 1 | -1): Person => ({
   wounds: [],
   hit: null,
   flight: null,
+  stroll: nextStroll(0, direction * towardsCover(spot), random),
 })
 
 export interface Pose {
@@ -127,14 +136,20 @@ function restingAngles({ rest, restSince, wounds }: Person, time: number): Angle
   }
 }
 
+/** Nach diesem Weg wiederholt sich der Gang. */
+const phaseAfter = (moved: number, gait: Gait) => (moved / GAIT_CYCLE[gait]) * 2 * Math.PI
+
 const anglesOf = (person: Person, time: number): Angles => {
-  const { hit, flight } = person
+  const { hit, flight, stroll } = person
   if (hit) return reactionAngles(hit.reaction, hit.swap, hit.start, hit.age)
   if (flight && flight.age >= 0) {
     const gait = swapAngles(gaitAngles(flight.gait, flight.phase), flight.swap)
     return mixAngles(flight.from, gait, smooth(Math.min(1, flight.age / RISE_SECONDS[flight.gait])))
   }
-  return restingAngles(person, time)
+  const resting = restingAngles(person, time)
+  if (!stroll) return resting
+  const { moved, stride } = walkOf(stroll)
+  return { ...mixAngles(resting, gaitAngles('walk', phaseAfter(moved, 'walk')), stride), turn: turnOf(stroll) }
 }
 
 /** Haltung der Person. Zeichnung und Trefferprüfung verwenden dieselbe. */
@@ -253,6 +268,12 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
   if (!place) return null
   const { zone, ...where } = place
   const { kneeling } = person
+  const start = anglesOf(person, time)
+  // Dreht sie sich in der Pause gerade um, fällt sie zur näheren Seite. Umgedreht und gespiegelt sieht gleich aus
+  if (person.stroll && start.turn < 0) {
+    start.turn = -start.turn
+    person.direction = opposite(person.direction)
+  }
   const wound = { ...where, at: time }
   const hit: Hit = {
     zone,
@@ -261,7 +282,7 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
     wound,
     point,
     reaction: reactionTo(zone, kneeling !== null),
-    start: anglesOf(person, time),
+    start,
     swap: {
       arms: zone === 'arm' && place.side === 0,
       legs: kneeling === null ? zone === 'leg' && place.side === 0 : kneeling === 0,
@@ -275,9 +296,9 @@ export function shootPerson(person: Person, time: number, point: Point): Hit | n
 }
 
 /** So lange zögert die Person, bevor sie flieht. */
-const HESITATE_SECONDS: Record<Gait, number> = { sprint: 0.25, run: 0.15, stagger: 0.35, limp: 0.9 }
+const HESITATE_SECONDS: Record<FlightGait, number> = { sprint: 0.25, run: 0.15, stagger: 0.35, limp: 0.9 }
 /** So lange dauert der Übergang vom Stand oder von der Verletzung in den Gang. */
-const RISE_SECONDS: Record<Gait, number> = { sprint: 0.35, run: 0.5, stagger: 0.7, limp: 0.9 }
+const RISE_SECONDS: Record<FlightGait, number> = { sprint: 0.35, run: 0.5, stagger: 0.7, limp: 0.9 }
 
 /** Nach einer Verletzung bleibt die Person kurz in der letzten Haltung und flieht dann. */
 export function settle(person: Person, time: number): void {
@@ -290,6 +311,7 @@ export function settle(person: Person, time: number): void {
   person.rest = reactionAngles(reaction, swap, start, reactionTime(reaction))
   person.restSince = time
   person.hit = null
+  person.stroll = null
   person.flight = { gait, swap: { arms: swap.arms, legs: leg?.side === 0 }, from: person.rest, age: -HESITATE_SECONDS[gait], phase: 0 }
 }
 
@@ -302,6 +324,10 @@ export function scare(person: Person, time: number, point: Point): void {
   const { head, hip } = poseOf(person, time)
   const feet = { x: hip.x, y: groundAt(person.spot, hip.x) }
   if (nearest(point, head, feet).distance > SCARE_DISTANCE * person.spot.height) return
+  // Sie erstarrt mitten in der Bewegung
+  person.rest = anglesOf(person, time)
+  person.restSince = time
+  person.stroll = null
   person.flight = {
     gait: 'sprint',
     swap: { arms: false, legs: false },
@@ -314,6 +340,21 @@ export function scare(person: Person, time: number, point: Point): void {
 /** Lebt und weiss, dass jemand schiesst. */
 export const isAlarmed = ({ hit, wounds, flight }: Person) =>
   !hit?.lethal && (wounds.length > 0 || flight !== null)
+
+/** Lässt die Person umhergehen, solange sie nichts bemerkt hat. */
+export function wander(person: Person, seconds: number, random: () => number): void {
+  const { stroll, spot } = person
+  if (!stroll || person.hit) return
+  const before = stroll.age
+  stroll.age += seconds
+  const { turns, from, to } = stroll
+  if (turns.some((at) => before < at && stroll.age >= at)) person.direction = opposite(person.direction)
+
+  const { moved, arrived } = walkOf(stroll)
+  const cover = towardsCover(spot)
+  person.x = spot.x + (from * GAIT_CYCLE.walk + Math.sign(to - from) * moved) * cover * spot.height
+  if (arrived) person.stroll = nextStroll(to, person.direction * cover, random)
+}
 
 /** Lässt die Person fliehen und meldet, ob sie das Gebüsch erreicht hat. */
 export function flee(person: Person, time: number, seconds: number): boolean {
@@ -331,21 +372,22 @@ export function flee(person: Person, time: number, seconds: number): boolean {
   flight.age += seconds
   if (flight.age < 0) return false
 
-  const moved = fleeSpeed(person) * seconds
+  const moved = speedOf(person) * seconds
   person.x += moved * person.direction
-  flight.phase += (moved / spot.height / GAIT_CYCLE[flight.gait]) * 2 * Math.PI
+  flight.phase += phaseAfter(moved / spot.height, flight.gait)
   return (spot.coverX - person.x) * person.direction <= 0
 }
 
 /** Aktuelles Tempo in Einheiten der Szene pro Sekunde. Beim Aufstehen kommt sie erst in Fahrt. */
-export function fleeSpeed({ flight, spot }: Person): number {
+export function speedOf({ flight, stroll, spot }: Person): number {
+  if (stroll) return walkOf(stroll).speed * spot.height
   if (!flight || flight.age < 0) return 0
   const rise = Math.min(1, flight.age / RISE_SECONDS[flight.gait])
   return GAIT_SPEED[flight.gait] * spot.height * rise * rise
 }
 
-/** Trifft es sie im Laufen, stolpert sie noch ein Stück weiter. */
+/** Trifft es sie im Gehen oder Laufen, stolpert sie noch ein Stück weiter. */
 export function stumble(person: Person, seconds: number): void {
   if (!person.hit) return
-  person.x += fleeSpeed(person) * person.direction * Math.exp(-person.hit.age / 0.16) * seconds
+  person.x += speedOf(person) * person.direction * Math.exp(-person.hit.age / 0.16) * seconds
 }

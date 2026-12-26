@@ -1,7 +1,7 @@
 import { createServer, type ViteDevServer } from 'vite'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { ADDRESS_PATH, PHONE_EVENT, type PhoneMessage } from './messages.ts'
-import { phoneRelay } from './phoneRelay.ts'
+import { networkUrls, phoneRelay } from './phoneRelay.ts'
 
 let server: ViteDevServer
 const sockets: WebSocket[] = []
@@ -43,7 +43,7 @@ it('reicht Nachrichten in der richtigen Reihenfolge weiter, aber nicht an den Ab
   const phone = await openPage()
   const laptop = await openPage()
   const messages: PhoneMessage[] = [
-    { type: 'aim', direction: { yaw: 1.25, pitch: -2 } },
+    { type: 'aim', time: 12, direction: { yaw: 1.25, pitch: -2 } },
     { type: 'fire', direction: { yaw: 1.2, pitch: -2 } },
     { type: 'scope' },
   ]
@@ -55,4 +55,23 @@ it('reicht Nachrichten in der richtigen Reihenfolge weiter, aber nicht an den Ab
 it('nennt keine Adresse, wenn der Server nur lokal erreichbar ist', async () => {
   const response = await fetch(new URL(ADDRESS_PATH, server.resolvedUrls!.local[0]))
   expect(await response.json()).toEqual([])
+})
+
+it('nennt die Adresse im WLAN, aber nicht jene des Laptops für sich selbst', () => {
+  const address = (value: string, family: 'IPv4' | 'IPv6', internal: boolean) => ({
+    address: value,
+    family,
+    internal,
+    netmask: '',
+    mac: '',
+    cidr: null,
+    scopeid: 0,
+  })
+  const interfaces = {
+    lo0: [address('127.0.0.1', 'IPv4', true)],
+    en0: [address('fe80::1', 'IPv6', false), address('192.168.0.32', 'IPv4', false)],
+  }
+  expect(networkUrls('https://localhost:5174/', interfaces as never)).toEqual([
+    'https://192.168.0.32:5174/',
+  ])
 })

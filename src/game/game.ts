@@ -14,6 +14,7 @@ import {
   settle,
   shootPerson,
   stumble,
+  wander,
   woundPoint,
   type Person,
 } from './person.ts'
@@ -112,7 +113,7 @@ export function createGame(seed: number): Game {
   return {
     random,
     time: 0,
-    person: createPerson(SPOTS[1], 1),
+    person: createPerson(SPOTS[1], 1, random),
     escapedFor: null,
     attention: 0,
     kills: 0,
@@ -263,7 +264,7 @@ function startRound(game: Game): void {
   nextPerson(game)
 }
 
-/** Lässt Reaktion, Flucht und Wechsel der Person ablaufen. */
+/** Lässt Umhergehen, Reaktion, Flucht und Wechsel der Person ablaufen. */
 function updatePerson(game: Game): GameEvent[] {
   const { person, time } = game
   const { hit } = person
@@ -274,6 +275,7 @@ function updatePerson(game: Game): GameEvent[] {
   }
   if (!hit?.lethal) bleed(game)
   if (!hit) {
+    wander(person, STEP, game.random)
     if (!flee(person, time, STEP)) return []
     game.escapedFor = 0
     return ['escape']
@@ -293,7 +295,7 @@ function updatePerson(game: Game): GameEvent[] {
 function nextPerson(game: Game): void {
   const others = SPOTS.filter((spot) => spot !== game.person.spot)
   const next = others[Math.floor(game.random() * others.length)]
-  game.person = createPerson(next, game.random() < 0.5 ? 1 : -1)
+  game.person = createPerson(next, game.random() < 0.5 ? 1 : -1, game.random)
   game.escapedFor = null
   game.drops = []
 }

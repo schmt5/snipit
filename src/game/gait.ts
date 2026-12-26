@@ -5,14 +5,44 @@ import type { Angles } from './falls.ts'
  * Brust oder Bauch, `limp` mit verletztem Bein.
  * Wie bei den Reaktionen ist immer Arm oder Bein vorne verletzt.
  */
-export type Gait = 'sprint' | 'run' | 'stagger' | 'limp'
+export type FlightGait = 'sprint' | 'run' | 'stagger' | 'limp'
+/** `walk` ist der ruhige Gang, solange die Person nichts bemerkt hat. */
+export type Gait = FlightGait | 'walk'
 
 /** Tempo in Körpergrössen pro Sekunde. */
-export const GAIT_SPEED: Record<Gait, number> = { sprint: 1.2, run: 0.85, stagger: 0.52, limp: 0.36 }
+export const GAIT_SPEED: Record<Gait, number> = { sprint: 1.2, run: 0.85, stagger: 0.52, limp: 0.36, walk: 0.42 }
 /** Zurückgelegter Weg für einen Doppelschritt, in Körpergrössen. Sonst rutschen die Füsse. */
-export const GAIT_CYCLE: Record<Gait, number> = { sprint: 1.14, run: 0.92, stagger: 0.62, limp: 0.56 }
+export const GAIT_CYCLE: Record<Gait, number> = { sprint: 1.14, run: 0.92, stagger: 0.62, limp: 0.56, walk: 0.58 }
+
+/** Schwingt fast gleichmässig hin und her. Bei einem Sinus würde der Fuss am Boden rutschen. */
+const sweep = (phase: number) => Math.asin(0.97 * Math.sin(phase)) / Math.asin(0.97)
 
 const GAITS: Record<Gait, (phase: number) => Angles> = {
+  // Aufrecht, die Arme schwingen leicht gegengleich mit. Beginnt mit dem vorderen Fuss dort, wo er im Stand steht
+  walk: (phase) => {
+    const leg = (p: number) => {
+      const thigh = 5 + 16 * sweep(p)
+      return [thigh, thigh - 5 - 40 * Math.max(0, Math.cos(p + 0.1))]
+    }
+    const front = phase + 2.68
+    const [legF1, legF2] = leg(front)
+    const [legB1, legB2] = leg(front + Math.PI)
+    const swing = 17 * Math.sin(front)
+    return {
+      x: 0,
+      turn: 1,
+      torso: 2 + Math.sin(front * 2),
+      head: 1,
+      armF1: 2 - swing,
+      armF2: 18 - 1.3 * swing,
+      armB1: 2 + swing,
+      armB2: 18 + 1.3 * swing,
+      legF1,
+      legF2,
+      legB1,
+      legB2,
+    }
+  },
   // Erschrocken, aber unverletzt: grosse Schritte, die Arme schwingen gegengleich mit
   sprint: (phase) => {
     const leg = (p: number) => {

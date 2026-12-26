@@ -5,12 +5,11 @@ import { range } from './range.ts'
 const format = (value: number | null, digits: number, unit: string) =>
   value === null ? '–' : `${value.toFixed(digits)} ${unit}`
 
-const duration = (seconds: number) =>
-  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')} min`
+const percent = (value: number) => `${Math.round(value * 100)} %`
 
 export function TestPage() {
   const state = useSyncExternalStore(range.subscribe, range.getState)
-  const { settings, connected, drifts } = state
+  const { settings, connected, lags } = state
 
   return (
     <main>
@@ -32,7 +31,22 @@ export function TestPage() {
             </section>
           )}
           <section>
-            <h2>Messwerte</h2>
+            <h2>Farbpunkte</h2>
+            <dl>
+              <dt>Bilder mit allen vier</dt>
+              <dd>{format(state.sightRate, 0, 'pro s')}</dd>
+              <dt>Kamera neben Gyroskop (1 s)</dt>
+              <dd>{format(state.miss, 1, 'mm')}</dd>
+              <dt>Nachhinken kurz / lang</dt>
+              <dd>{lags ? lags.map(percent).join(' / ') : '–'}</dd>
+            </dl>
+            <p className="note">
+              Schwenke einige Male zwischen den Scheiben hin und her, damit der Laptop die Kamera
+              kennenlernt. Bei «lang» zeigt sich, wie stark das Handy sein Bild stabilisiert.
+            </p>
+          </section>
+          <section>
+            <h2>Gyroskop</h2>
             <dl>
               <dt>Datenrate</dt>
               <dd>{format(state.rate, 0, 'pro s')}</dd>
@@ -43,24 +57,9 @@ export function TestPage() {
             </dl>
           </section>
           <section>
-            <h2>Drift</h2>
-            <p className="note">
-              Peile über die Oberkante des Handys auf das graue Kreuz in der Mitte und drücke
-              «Zentrieren». Achte dabei nicht auf das gelbe Fadenkreuz.
-            </p>
-            <ol className="drifts">
-              {drifts.map((drift, i) => (
-                <li key={i}>
-                  {drift.yaw.toFixed(1)}° seitlich, {drift.pitch.toFixed(1)}° in der Höhe nach{' '}
-                  {duration(drift.seconds)}
-                </li>
-              ))}
-            </ol>
-          </section>
-          <section>
             <h2>Einstellungen</h2>
             <label>
-              Abstand zum Bildschirm: {settings.distanceCm} cm
+              Abstand zum Bildschirm, solange die Farbpunkte fehlen: {settings.distanceCm} cm
               <input
                 type="range"
                 min={20}

@@ -11,6 +11,11 @@ import { Sound } from './sound.ts'
 const MAX_CATCH_UP = 0.1
 /** So viele Millisekunden nach der letzten Nachricht des Handys übernimmt wieder die Maus. */
 const PHONE_TIMEOUT = 1000
+/** So lange nach dem letzten Kamerabild mit allen Farbpunkten gelten sie noch als gesehen. */
+const SIGHT_TIMEOUT = 3000
+
+/** `blind`: Das Handy ist verbunden, sieht aber die Farbpunkte nicht. */
+export type PhoneState = 'missing' | 'blind' | 'sighted'
 
 /** Verbindet Zeit, Eingabe, Simulation, Zeichnung und Ton. Läuft ausserhalb von React. */
 export class GameRunner {
@@ -18,7 +23,8 @@ export class GameRunner {
   private readonly mouse = new MouseAim()
   private readonly phone = new PhoneAim(loadSettings())
   private phoneSeen = -Infinity
-  private phoneConnected = false
+  private sightSeen = -Infinity
+  private phoneState: PhoneState = 'missing'
   private readonly sound = new Sound()
   private readonly listeners = new Set<() => void>()
   private canvas: HTMLCanvasElement | null = null
@@ -28,7 +34,7 @@ export class GameRunner {
   readonly isPlaying = () => this.playing
 
   /** Solange das Handy verbunden ist, zielt es statt der Maus. Deren Tasten bleiben in Betrieb. */
-  readonly isPhoneConnected = () => this.phoneConnected
+  readonly getPhoneState = () => this.phoneState
 
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -58,12 +64,12 @@ export class GameRunner {
       const elapsed = Math.min(MAX_CATCH_UP, (now - previous) / 1000)
       pending = this.playing ? pending + elapsed * timeScale(this.game) : 0
       previous = now
-      this.setPhoneConnected(now - this.phoneSeen < PHONE_TIMEOUT)
+      this.updatePhoneState(now)
       this.phone.sceneWidthCm = (canvas.clientWidth / screen.width) * SCREEN_WIDTH_CM
       while (pending >= STEP) {
         const { time, breath } = this.game
         const input = this.source().read(time, zoomOf(this.game), breath.sway)
-        input.holdBreath = this.breathPressed && !this.phoneConnected
+        input.holdBreath = this.breathPressed && this.phoneState === 'missing'
         for (const event of step(this.game, input)) this.sound.play(event)
         pending -= STEP
       }
@@ -73,7 +79,10 @@ export class GameRunner {
         canvas.height = Math.round((width * WORLD.height) / WORLD.width)
       }
       // In einem ausgeblendeten Bereich hat das Canvas keine Fläche
-      if (width > 0) drawGame(ctx, this.game, reducedMotion.matches)
+      if (width > 0) {
+        const markers = this.phoneState !== 'missing'
+        drawGame(ctx, this.game, { reducedMotion: reducedMotion.matches, markers })
+      }
       request = requestAnimationFrame(frame)
     }
     let request = requestAnimationFrame(frame)
@@ -124,13 +133,14 @@ export class GameRunner {
   private listenToPhone(): () => void {
     return listenToPhone((message) => {
       this.phoneSeen = performance.now()
+      if (message.type === 'sight') this.sightSeen = this.phoneSeen
       const isButton = message.type === 'fire' || message.type === 'scope'
       if (this.playing || !isButton) this.phone.receive(message)
     })
   }
 
   private source(): MouseAim | PhoneAim {
-    return this.phoneConnected ? this.phone : this.mouse
+    return this.phoneState === 'missing' ? this.mouse : this.phone
   }
 
   /** Direkt nach Esc lehnt Chrome kurz ab. Dann läuft das Spiel ohne Sperre bis zum nächsten Klick. */
@@ -146,9 +156,12 @@ export class GameRunner {
     this.notify()
   }
 
-  private setPhoneConnected(connected: boolean): void {
-    if (this.phoneConnected === connected) return
-    this.phoneConnected = connected
+  private updatePhoneState(now: number): void {
+    const sighted = now - this.sightSeen < SIGHT_TIMEOUT
+    const connected = now - this.phoneSeen < PHONE_TIMEOUT
+    const state = connected ? (sighted ? 'sighted' : 'blind') : 'missing'
+    if (this.phoneState === state) return
+    this.phoneState = state
     this.notify()
   }
 

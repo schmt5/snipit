@@ -1,3 +1,4 @@
+import { drawMarkers } from '../phone/drawMarkers.ts'
 import { drawStatus } from './drawStatus.ts'
 import { drawFront, drawTerrain, type Frame } from './drawTerrain.ts'
 import { drawPerson } from './drawPerson.ts'
@@ -15,8 +16,14 @@ const SCOPE_RADIUS = 415
 /** Höhe der stehenden Person in der Nahaufnahme, als Anteil der Bildhöhe. */
 const CLOSEUP_SIZE = 0.52
 
+export interface DrawOptions {
+  reducedMotion: boolean
+  /** Farbpunkte in den Ecken, an denen sich das Handy orientiert. */
+  markers: boolean
+}
+
 /** Zeichnet den Stand des Spiels auf die ganze Fläche. Verändert nichts am Spiel. */
-export function drawGame(ctx: Context, game: Game, reducedMotion: boolean): void {
+export function drawGame(ctx: Context, game: Game, { reducedMotion, markers }: DrawOptions): void {
   const scale = ctx.canvas.width / WORLD.width
   const closeup = easeScope(game.closeup)
   const scope = easeScope(game.scope)
@@ -51,7 +58,8 @@ export function drawGame(ctx: Context, game: Game, reducedMotion: boolean): void
     ctx.fillRect(0, WORLD.height - 64 * closeup, WORLD.width, 64 * closeup)
     if (game.person.hit) drawCaption(ctx, game.person.hit, closeup)
   }
-  drawStatus(ctx, game)
+  drawStatus(ctx, game, markers)
+  if (markers) drawMarkers(ctx)
 }
 
 /** Sichtbarer Ausschnitt der Szene: nur, was in der Linse liegt. In der Nahaufnahme das ganze Bild. */

@@ -68,12 +68,12 @@ export const BRIDGE_ENDS = [BRIDGE.left.x, BRIDGE.right.x]
 /** So gross ist eine Person, die an dieser Stelle auf dem Boden steht. */
 export const personHeight = (y: number) => Math.max(27, 36 + (y - 480) * 0.073)
 
-/** Platz, an dem die Zielperson steht. `height` ist ihre Grösse in Einheiten der Szene. */
+/** Platz, an dem die Zielperson erscheint und umhergeht. `height` ist ihre Grösse in Einheiten der Szene. */
 export interface Spot extends Point {
   height: number
   /** Gebüsch, in das sie verletzt flieht. */
   coverX: number
-  /** Höhe des Bodens auf dem Weg vom Platz zum Gebüsch. */
+  /** Höhe des Bodens rund um den Platz und auf dem Weg zum Gebüsch. */
   ground: (x: number) => number
 }
 
@@ -87,7 +87,10 @@ const spot = (x: number, coverX: number, ground: (x: number) => number): Spot =>
   ground,
 })
 
-/** Vor der Person steht nichts ausser dem Brückengeländer. Sonst wäre sie falsch verdeckt. */
+/**
+ * Vor der Person steht nichts ausser dem Brückengeländer, auch wenn sie umhergeht oder flieht. Sonst wäre sie
+ * falsch verdeckt.
+ */
 export const SPOTS: Spot[] = [
   spot(560, 862, () => 814),
   spot(884, 640, () => 712),

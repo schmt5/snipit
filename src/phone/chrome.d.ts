@@ -27,3 +27,17 @@ declare class RelativeOrientationSensor extends MotionSensor {
   /** x, y, z, w. Dreht vom Gerät in den Raum. */
   readonly quaternion: [number, number, number, number] | null
 }
+
+interface MediaTrackCapabilities {
+  exposureCompensation?: { min: number; max: number; step: number }
+}
+
+interface MediaTrackConstraintSet {
+  /** Korrektur der automatischen Belichtung in Blendenstufen. */
+  exposureCompensation?: number
+}
+
+interface ScreenOrientation {
+  /** Nur im Vollbild erlaubt. */
+  lock(orientation: 'landscape'): Promise<void>
+}

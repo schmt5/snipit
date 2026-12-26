@@ -2,45 +2,35 @@ import { mean, TimeWindow } from '../detection/stats.ts'
 import type { PhoneMessage } from './messages.ts'
 import { angleBetween, type Direction } from './orientation.ts'
 
-/** Wie weit die Richtung beim Zentrieren vom letzten Nullpunkt entfernt war. */
-export interface Drift extends Direction {
-  /** Sekunden seit dem letzten Zentrieren. */
-  seconds: number
-}
-
 /** So lange nach der letzten Nachricht gilt das Handy noch als verbunden. */
 const TIMEOUT = 1000
 /** So lange zurück wird die längste Lücke gesucht. */
 const GAP_WINDOW = 10_000
 
-/** Misst, wie gleichmässig und wie ruhig die Richtung ankommt. Zeiten in Millisekunden. */
+/** Misst, wie gleichmässig und wie ruhig die Daten des Handys ankommen. Zeiten in Millisekunden. */
 export class PhoneStats {
-  readonly drifts: Drift[] = []
   private readonly directions = new TimeWindow<Direction>(TIMEOUT)
   private readonly gaps = new TimeWindow<number>(GAP_WINDOW)
-  private zero: { time: number; direction: Direction } | null = null
+  /** Abweichung jedes Kamerabilds von der Erwartung. */
+  private readonly misses = new TimeWindow<number>(TIMEOUT)
 
-  add(message: PhoneMessage, time: number): void {
+  /** `miss` ist die Abweichung, falls die Nachricht ein Kamerabild mit allen Farbpunkten meldet. */
+  add(message: PhoneMessage, time: number, miss: number | null = null): void {
     if (message.type === 'aim') {
       const last = this.directions.entries.at(-1)
       if (last) this.gaps.add(time, time - last.time)
       this.directions.add(time, message.direction)
     }
-    if (message.type === 'center') {
-      const { direction } = message
-      if (this.zero) {
-        this.drifts.push({
-          yaw: angleBetween(this.zero.direction.yaw, direction.yaw),
-          pitch: direction.pitch - this.zero.direction.pitch,
-          seconds: (time - this.zero.time) / 1000,
-        })
-      }
-      this.zero = { time, direction }
-    }
+    if (message.type === 'sight') this.misses.add(time, miss ?? 0)
   }
 
   isConnected(time: number): boolean {
     const last = this.directions.entries.at(-1)
+    return last !== undefined && time - last.time < TIMEOUT
+  }
+
+  isSighted(time: number): boolean {
+    const last = this.misses.entries.at(-1)
     return last !== undefined && time - last.time < TIMEOUT
   }
 
@@ -64,5 +54,16 @@ export class PhoneStats {
     const yaw = mean(yaws)
     const pitch = mean(pitches)
     return Math.sqrt(mean(yaws.map((y, i) => (y - yaw) ** 2 + (pitches[i] - pitch) ** 2)))
+  }
+
+  /** Kamerabilder mit allen Farbpunkten pro Sekunde. */
+  sightRate(): number | null {
+    return this.misses.rate()
+  }
+
+  /** Mittlere Abweichung (RMS) der Kamera vom Gyroskop in der letzten Sekunde. */
+  miss(): number | null {
+    const { entries } = this.misses
+    return entries.length > 0 ? Math.sqrt(mean(entries.map(({ value }) => value ** 2))) : null
   }
 }
